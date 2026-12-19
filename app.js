@@ -88,7 +88,7 @@ function calc(list) {
 
 /* ---------------- gauge ---------------- */
 function gauge(el, {value, max, cls, label, unit, dec}) {
-  const cx = 100, cy = 100, r = 74, a0 = 135, sweep = 270;
+  const cx = 100, cy = 96, r = 72, a0 = 135, sweep = 270;
   const pt = (ang, rad) => { const a = ang * Math.PI / 180; return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; };
   const arc = (from, to, rad) => {
     const [x1, y1] = pt(from, rad), [x2, y2] = pt(to, rad);
@@ -98,21 +98,18 @@ function gauge(el, {value, max, cls, label, unit, dec}) {
   let ticks = '';
   for (let i = 0; i <= 30; i++) {
     const a = a0 + sweep * i / 30, big = i % 6 === 0;
-    const [x1, y1] = pt(a, r + 11), [x2, y2] = pt(a, r + (big ? 19 : 15));
+    const [x1, y1] = pt(a, r + 9), [x2, y2] = pt(a, r + (big ? 17 : 13));
     const lit = value != null && i / 30 <= frac + 1e-9;
     ticks += `<line x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" class="tk${big ? ' big' : ''}"${lit ? ` style="stroke:var(${cls === 'p' ? '--red' : '--blue'})"` : ''}/>`;
   }
-  const [sx, sy] = pt(a0, r + 30), [ex, ey] = pt(a0 + sweep, r + 30);
   el.className = 'gauge ' + cls;
-  el.innerHTML = `<svg viewBox="0 0 200 186" aria-label="${label}: ${value == null ? 'no data yet' : fmt(value, dec) + ' ' + unit}">
+  el.innerHTML = `<svg viewBox="0 6 200 174" aria-label="${label}: ${value == null ? 'no data yet' : fmt(value, dec) + ' ' + unit}">
     ${ticks}
     <path d="${arc(a0, a0 + sweep, r)}" class="track"/>
     ${frac > 0.002 ? `<path d="${arc(a0, a0 + sweep * frac, r)}" class="val"/>` : ''}
-    <text x="100" y="108" class="gv">${value == null ? '–' : fmt(value, dec)}</text>
-    <text x="100" y="130" class="gu">${unit}</text>
-    <text x="${sx.toFixed(1)}" y="${(sy + 4).toFixed(1)}" class="gs">0</text>
-    <text x="${ex.toFixed(1)}" y="${(ey + 4).toFixed(1)}" class="gs">${max}</text>
-    <text x="100" y="178" class="gl">${label}</text>
+    <text x="100" y="${value == null ? 100 : 104}" class="gv${value == null ? ' nil' : ''}">${value == null ? '–' : fmt(value, dec)}</text>
+    <text x="100" y="126" class="gu">${unit}</text>
+    <text x="100" y="172" class="gl">${label}</text>
   </svg>`;
 }
 
@@ -161,7 +158,12 @@ function render() {
   gauge($('gP'), {value: c.petrol, max: scale(c.petrol, [10, 15, 20, 30]), cls: 'p', label: 'Petrol', unit: 'l / 100 km', dec: 1});
   gauge($('gE'), {value: c.elec, max: scale(c.elec, [5, 10, 20, 30, 40]), cls: 'e', label: 'Electric', unit: 'kWh / 100 km', dec: 1});
 
-  $('costBig').textContent = fmt(c.cost, 2);
+  $('costBig').textContent = fmt(c.cost, 2); $('costBig').classList.toggle('nil', c.cost == null);
+  $('spTot').textContent = eur(c.spP + c.spE, 0);
+  const has = S.entries.length > 0;
+  $('emptyCard').hidden = has; $('tankCard').hidden = !has; $('pairCards').hidden = !has;
+  $('gaugeHint').hidden = c.petrol != null;
+  $('keyBanner').hidden = !!getKey();
   $('costKm').textContent = c.cost == null ? '–' : '€' + fmt(c.cost / 100, 3);
   $('distKm').textContent = c.dist ? fmt(c.dist, 0) : '–';
   const sp = c.spP + c.spE;
@@ -178,9 +180,7 @@ function render() {
 
   drawTanks();
 
-  // welcome + backup nag
-  $('welcome').hidden = S.entries.length >= 2;
-  $('wKey').classList.toggle('done', !!getKey());
+  // backup nag
   const days = S.lastBackup ? (Date.now() - Date.parse(S.lastBackup)) / 864e5 : Infinity;
   const nag = S.entries.length >= 4 && days > 45;
   $('backupNag').hidden = !nag;
@@ -538,8 +538,28 @@ $('wipe').addEventListener('click', () => {
   S.entries = []; persist(); render(); b.textContent = 'Delete all entries'; delete b.dataset.sure; toast('All entries deleted');
 });
 
+/* ---------------- install ---------------- */
+let installEvt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+function showInstall() {
+  let hidden = false; try { hidden = localStorage.getItem('fuellog.hideInstall') === '1'; } catch {}
+  if (standalone() || hidden) { $('installBanner').hidden = true; return; }
+  $('installBanner').hidden = false;
+  $('installBtn').hidden = !installEvt;
+  $('installHow').textContent = installEvt ? 'Full screen, works offline' : isIOS ? 'Tap Share, then Add to Home Screen' : 'Tap ⋮ in Chrome, then Install app';
+}
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; showInstall(); });
+addEventListener('appinstalled', () => { installEvt = null; $('installBanner').hidden = true; });
+$('installBtn').addEventListener('click', async () => {
+  if (!installEvt) return; installEvt.prompt();
+  try { const r = await installEvt.userChoice; if (r.outcome === 'accepted') $('installBanner').hidden = true; } catch {}
+  installEvt = null; showInstall();
+});
+$('installX').addEventListener('click', () => { try { localStorage.setItem('fuellog.hideInstall', '1'); } catch {} $('installBanner').hidden = true; });
+
 /* ---------------- start ---------------- */
-load(); render();
+load(); render(); showInstall();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }

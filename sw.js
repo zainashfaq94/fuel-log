@@ -1,5 +1,5 @@
 /* Fuel Log service worker: keeps the app working offline. */
-const CACHE = 'fuellog-v3';
+const CACHE = 'fuellog-v4';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'barlow-latin-400-normal.woff2', 'barlow-latin-500-normal.woff2', 'barlow-latin-600-normal.woff2',
