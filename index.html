@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050506">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Fuel Log">
+<title>Fuel Log</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="barlow-semi-condensed-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="top-l">
+    <div class="car" id="carName">A6 Avant</div>
+    <div class="sub" id="carSub">Fuel and charging log</div>
+  </div>
+  <button class="icon-btn" id="openSettings" aria-label="Settings">
+    <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.1 1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></svg>
+  </button>
+</header>
+
+<main>
+  <!-- ============ COCKPIT ============ -->
+  <section class="view active" id="view-cockpit">
+    <div class="card welcome" id="welcome" hidden>
+      <h3>Let's get your first numbers</h3>
+      <ol>
+        <li id="wKey">Add your Claude API key in <button class="link" data-go="settings">Settings</button> so receipts can be read.</li>
+        <li>Tap the red button and scan a receipt, or enter one by hand.</li>
+        <li>Averages appear after two full tanks with the odometer reading.</li>
+      </ol>
+    </div>
+
+    <div class="nag" id="backupNag" hidden>
+      <span id="nagText">Your log only lives on this phone. Time for a backup.</span>
+      <button class="btn sm" id="nagBackup">Back up</button>
+    </div>
+
+    <div class="cluster">
+      <div class="gauge" id="gP"></div>
+      <div class="gauge" id="gE"></div>
+    </div>
+
+    <div class="card cost">
+      <div class="cost-top">
+        <div>
+          <div class="lbl">Running cost</div>
+          <div class="cost-big"><span id="costBig">–</span><small>€ / 100 km</small></div>
+        </div>
+        <div class="cost-side">
+          <div><b id="costKm">–</b><span>€ per km</span></div>
+          <div><b id="distKm">–</b><span>km tracked</span></div>
+        </div>
+      </div>
+      <div class="split" id="split"><i class="p"></i><i class="e"></i></div>
+      <div class="legend">
+        <span><i class="dot p"></i>Petrol <b id="spP">€0</b></span>
+        <span><i class="dot e"></i>Charging <b id="spE">€0</b></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>Petrol per tank</h3><span class="muted" id="tankAvg"></span></div>
+      <svg class="chart" id="tankChart" role="img" aria-label="Litres per 100 km for each full tank"></svg>
+      <p class="hint" id="tankHint">Each bar runs from one full tank to the next and includes km driven on electricity.</p>
+    </div>
+
+    <div class="pair">
+      <div class="card mini"><div class="lbl">This month</div><b id="mMonth">€0</b><span class="muted" id="mMonthSub">nothing yet</span></div>
+      <div class="card mini"><div class="lbl" id="mYearLbl">This year</div><b id="mYear">€0</b><span class="muted" id="mYearSub">nothing yet</span></div>
+    </div>
+
+    <button class="card last" id="lastCard" hidden></button>
+  </section>
+
+  <!-- ============ LOG ============ -->
+  <section class="view" id="view-log">
+    <div class="view-h"><h2>Log</h2><span class="muted" id="logCount"></span></div>
+    <div id="logList"></div>
+    <p class="empty" id="logEmpty">No entries yet. Tap the red button to scan your first receipt.</p>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section class="view" id="view-settings">
+    <div class="view-h"><h2>Settings</h2></div>
+
+    <div class="card set">
+      <h3>Claude API key</h3>
+      <p class="muted">Used only to read receipt photos. It's stored on this phone and sent only to Anthropic's API.</p>
+      <div class="row">
+        <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" aria-label="Claude API key">
+        <button class="ghost sm" id="toggleKey" type="button">Show</button>
+      </div>
+      <div class="row">
+        <button class="btn" id="saveKey" type="button">Save key</button>
+        <button class="ghost" id="testKey" type="button">Test key</button>
+      </div>
+      <p class="msg" id="keyMsg"></p>
+      <label class="field">
+        <span>Model for reading receipts</span>
+        <select id="model">
+          <option value="claude-sonnet-5-5">Sonnet 5.5: most accurate, under 1 ct per receipt</option>
+          <option value="claude-haiku-5-5">Haiku 5.5: cheapest, fine for clean receipts</option>
+        </select>
+      </label>
+      <p class="muted small">Create a key at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>, add a little credit and set a low monthly spend limit.</p>
+    </div>
+
+    <div class="card set">
+      <h3>Car</h3>
+      <label class="field"><span>Name shown at the top</span><input id="carInput" autocomplete="off"></label>
+    </div>
+
+    <div class="card set">
+      <h3>Backup</h3>
+      <p class="muted" id="backupInfo">Your log lives only on this phone.</p>
+      <div class="row wrap">
+        <button class="btn" id="exportJson" type="button">Back up now</button>
+        <button class="ghost" id="importBtn" type="button">Restore from file</button>
+        <button class="ghost" id="exportCsv" type="button">Export CSV</button>
+      </div>
+      <p class="msg" id="backupMsg"></p>
+    </div>
+
+    <div class="card set">
+      <h3>Delete everything</h3>
+      <p class="muted">Removes all entries from this phone. Your API key stays.</p>
+      <button class="ghost danger" id="wipe" type="button">Delete all entries</button>
+    </div>
+
+    <p class="foot">Fuel Log · works offline · your data stays on this phone</p>
+  </section>
+</main>
+
+<nav class="tabs" aria-label="Main">
+  <button class="tab active" data-view="cockpit">
+    <svg viewBox="0 0 24 24"><path d="M4.9 17.5a8 8 0 1 1 14.2 0"/><path d="m12 13 3.5-4"/><circle cx="12" cy="13" r="1.3"/></svg>
+    <span>Cockpit</span>
+  </button>
+  <button class="fab" id="fab" aria-label="Add fill-up or charge">
+    <svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5Z"/><circle cx="12" cy="12.5" r="3.4"/></svg>
+  </button>
+  <button class="tab" data-view="log">
+    <svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+    <span>Log</span>
+  </button>
+</nav>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<!-- Add choice sheet -->
+<div class="sheet" id="addSheet" role="dialog" aria-modal="true" aria-label="Add an entry" hidden>
+  <div class="grab"></div>
+  <button class="choice" id="chScan" type="button">
+    <span class="ci red"><svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5Z"/><circle cx="12" cy="12.5" r="3.4"/></svg></span>
+    <span class="ct"><b>Scan receipt</b><small>Pick the receipt, and the dash too if you want the km read</small></span>
+  </button>
+  <button class="choice" id="chManual" type="button">
+    <span class="ci"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg></span>
+    <span class="ct"><b>Enter by hand</b><small>No photo needed, works without signal</small></span>
+  </button>
+</div>
+
+<!-- Entry form sheet -->
+<div class="sheet tall" id="formSheet" role="dialog" aria-modal="true" aria-labelledby="formTitle" hidden>
+  <div class="grab"></div>
+  <div class="sheet-h">
+    <h3 id="formTitle">New fill-up</h3>
+    <button class="icon-btn" id="formClose" type="button" aria-label="Close">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="ai-note" id="aiNote" hidden></div>
+  <form id="form" novalidate>
+    <div class="seg" id="seg">
+      <button type="button" data-type="petrol" class="on">Petrol</button>
+      <button type="button" data-type="charge">Charging</button>
+    </div>
+    <div class="fgrid">
+      <label class="field bigf"><span id="qtyLab">Litres</span><input id="fQty" inputmode="decimal" autocomplete="off"></label>
+      <label class="field bigf"><span>Total €</span><input id="fTotal" inputmode="decimal" autocomplete="off"></label>
+      <div class="field span2">
+        <label for="fOdo">Odometer (km)</label>
+        <div class="row">
+          <input id="fOdo" inputmode="numeric" autocomplete="off" placeholder="e.g. 48210">
+          <button type="button" class="ghost sm" id="dashBtn">
+            <svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5Z"/><circle cx="12" cy="12.5" r="3.4"/></svg>
+            Read dash
+          </button>
+        </div>
+      </div>
+      <label class="field"><span>Date</span><input id="fDate" type="date"></label>
+      <label class="field"><span id="unitLab">€ per litre</span><input id="fUnit" inputmode="decimal" autocomplete="off" placeholder="auto"></label>
+      <label class="field" id="gradeF"><span>Fuel</span><input id="fGrade" autocomplete="off" placeholder="Super E10"></label>
+      <label class="field" id="stationF"><span>Station</span><input id="fStation" autocomplete="off"></label>
+      <label class="switch span2" id="fullF">
+        <input type="checkbox" id="fFull" checked>
+        <span class="knob"></span>
+        <span class="sw-t">Filled to full<small>Needed for an accurate average</small></span>
+      </label>
+      <label class="switch span2" id="missedF">
+        <input type="checkbox" id="fMissed">
+        <span class="knob"></span>
+        <span class="sw-t">Missed an entry before this<small>Forgot to log a fill-up or charge? The gap is left out of the averages.</small></span>
+      </label>
+      <label class="field span2"><span>Note</span><input id="fNote" autocomplete="off"></label>
+    </div>
+    <p class="msg" id="formMsg"></p>
+    <button class="btn block" type="submit" id="saveBtn">Save</button>
+    <button class="ghost block danger" type="button" id="delBtn" hidden>Delete entry</button>
+  </form>
+</div>
+
+<!-- Reading overlay -->
+<div class="reading" id="reading" hidden>
+  <div class="rbox">
+    <div class="rimg" id="rImg"><div class="scanline"></div></div>
+    <b>Reading receipt</b>
+    <span class="muted">Claude is pulling out the numbers…</span>
+    <button class="ghost sm" id="rCancel" type="button">Cancel</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<input type="file" id="pick" accept="image/*" multiple hidden>
+<input type="file" id="dashPick" accept="image/*" hidden>
+<input type="file" id="importPick" accept=".json,application/json" hidden>
+
+<script src="app.js"></script>
+</body>
+</html>

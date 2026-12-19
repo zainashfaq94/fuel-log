@@ -1,0 +1,546 @@
+/* Fuel Log: a standalone fuel and charging tracker for a plug-in hybrid.
+   Data lives in this browser's localStorage. Receipt photos are sent to the
+   Claude API with the user's own key, only when they scan. */
+(() => {
+'use strict';
+
+const LS = 'fuellog.v1', KEY = 'fuellog.apikey';
+const API = 'https://api.anthropic.com/v1/messages';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+const fmt = (n, d = 1) => n == null || !isFinite(n) ? '–' : n.toLocaleString('en-GB', {minimumFractionDigits: d, maximumFractionDigits: d});
+const eur = (n, d = 2) => n == null ? '–' : '€' + fmt(n, d);
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const dShort = s => { if (!s) return ''; const [, m, d] = s.split('-'); return +d + ' ' + MONTHS[+m - 1]; };
+const num = v => {
+  if (v == null) return null;
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  let s = String(v).trim().replace(/\s|€/g, '');
+  if (!s) return null;
+  if (s.includes(',') && s.includes('.')) s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else s = s.replace(',', '.');
+  const n = parseFloat(s); return isFinite(n) ? n : null;
+};
+const km = v => { if (v == null || v === '') return null; const n = parseInt(String(v).replace(/\D/g, ''), 10); return n > 0 ? n : null; };
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+/* ---------------- storage ---------------- */
+let S = {entries: [], car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
+function load() {
+  try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : []}; } catch {}
+}
+function persist() {
+  try { localStorage.setItem(LS, JSON.stringify(S)); return true; }
+  catch (e) { toast('Could not save on this phone: ' + (e.message || e)); return false; }
+}
+const getKey = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
+const setKey = k => { try { k ? localStorage.setItem(KEY, k) : localStorage.removeItem(KEY); } catch {} };
+try { navigator.storage?.persist?.(); } catch {}
+
+/* ---------------- toast ---------------- */
+let toastT;
+function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 3200); }
+
+/* ---------------- maths ---------------- */
+function calc(list) {
+  const byOdo = (a, b) => a.odo - b.odo || String(a.date).localeCompare(b.date);
+  const withOdo = list.filter(e => e.odo > 0).sort(byOdo);
+  const p = list.filter(e => e.type === 'petrol' && e.odo > 0).sort(byOdo);
+  const tanks = []; let last = null, acc = 0;
+  for (const e of p) {
+    // A missed entry before this one breaks the chain: start counting again from here.
+    if (e.missed) { last = e.full ? e : null; acc = 0; continue; }
+    if (!last) { if (e.full) last = e; continue; }
+    acc += e.qty || 0;
+    if (e.full) { const d = e.odo - last.odo; if (d > 0) tanks.push({to: e, km: d, l: acc, per: acc / d * 100}); last = e; acc = 0; }
+  }
+  const tl = tanks.reduce((s, t) => s + t.l, 0), tk = tanks.reduce((s, t) => s + t.km, 0);
+  // Split the history into stretches with no missed entries. Each stretch counts the km between
+  // its first and last odometer reading, and everything paid after its first entry.
+  const segs = []; let cur = [];
+  for (const e of withOdo) { if (e.missed && cur.length) { segs.push(cur); cur = []; } cur.push(e); }
+  if (cur.length) segs.push(cur);
+  let dist = 0, kwh = 0, cost = 0;
+  for (const sg of segs) {
+    if (sg.length < 2) continue;
+    const a = sg[0], z = sg[sg.length - 1];
+    dist += z.odo - a.odo;
+    const inSeg = list.filter(e => e !== a && (e.odo > 0 ? sg.includes(e) : String(e.date) > String(a.date) && String(e.date) <= String(z.date)));
+    for (const e of inSeg) { cost += e.total || 0; if (e.type === 'charge') kwh += e.qty || 0; }
+  }
+  const sum = (arr, k) => arr.reduce((s, e) => s + (e[k] || 0), 0);
+  const y = String(new Date().getFullYear()), m = today().slice(0, 7);
+  const yr = list.filter(e => String(e.date).startsWith(y)), mo = list.filter(e => String(e.date).startsWith(m));
+  return {
+    tanks, dist,
+    petrol: tk > 0 ? tl / tk * 100 : null,
+    elec: dist > 0 ? kwh / dist * 100 : null,
+    cost: dist > 0 ? cost / dist * 100 : null,
+    spP: sum(list.filter(e => e.type === 'petrol'), 'total'),
+    spE: sum(list.filter(e => e.type === 'charge'), 'total'),
+    year: sum(yr, 'total'), yearN: yr.length,
+    month: sum(mo, 'total'), monthL: sum(mo.filter(e => e.type === 'petrol'), 'qty'), monthK: sum(mo.filter(e => e.type === 'charge'), 'qty'), monthN: mo.length,
+    maxOdo: withOdo.length ? withOdo[withOdo.length - 1].odo : null
+  };
+}
+
+/* ---------------- gauge ---------------- */
+function gauge(el, {value, max, cls, label, unit, dec}) {
+  const cx = 100, cy = 100, r = 74, a0 = 135, sweep = 270;
+  const pt = (ang, rad) => { const a = ang * Math.PI / 180; return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; };
+  const arc = (from, to, rad) => {
+    const [x1, y1] = pt(from, rad), [x2, y2] = pt(to, rad);
+    return `M${x1.toFixed(2)} ${y1.toFixed(2)} A${rad} ${rad} 0 ${to - from > 180 ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  };
+  const frac = value == null ? 0 : Math.max(0, Math.min(1, value / max));
+  let ticks = '';
+  for (let i = 0; i <= 30; i++) {
+    const a = a0 + sweep * i / 30, big = i % 6 === 0;
+    const [x1, y1] = pt(a, r + 11), [x2, y2] = pt(a, r + (big ? 19 : 15));
+    const lit = value != null && i / 30 <= frac + 1e-9;
+    ticks += `<line x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" class="tk${big ? ' big' : ''}"${lit ? ` style="stroke:var(${cls === 'p' ? '--red' : '--blue'})"` : ''}/>`;
+  }
+  const [sx, sy] = pt(a0, r + 30), [ex, ey] = pt(a0 + sweep, r + 30);
+  el.className = 'gauge ' + cls;
+  el.innerHTML = `<svg viewBox="0 0 200 186" aria-label="${label}: ${value == null ? 'no data yet' : fmt(value, dec) + ' ' + unit}">
+    ${ticks}
+    <path d="${arc(a0, a0 + sweep, r)}" class="track"/>
+    ${frac > 0.002 ? `<path d="${arc(a0, a0 + sweep * frac, r)}" class="val"/>` : ''}
+    <text x="100" y="108" class="gv">${value == null ? '–' : fmt(value, dec)}</text>
+    <text x="100" y="130" class="gu">${unit}</text>
+    <text x="${sx.toFixed(1)}" y="${(sy + 4).toFixed(1)}" class="gs">0</text>
+    <text x="${ex.toFixed(1)}" y="${(ey + 4).toFixed(1)}" class="gs">${max}</text>
+    <text x="100" y="178" class="gl">${label}</text>
+  </svg>`;
+}
+
+/* ---------------- tank chart ---------------- */
+let lastCalc = null;
+function drawTanks() {
+  const svg = $('tankChart'); if (!lastCalc) return;
+  const w = Math.max(240, svg.clientWidth || 320), h = 160;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const t = lastCalc.tanks.slice(-12);
+  if (!t.length) {
+    svg.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" class="none">Needs two full tanks with the odometer</text>`;
+    $('tankAvg').textContent = ''; return;
+  }
+  const top = 22, bottom = 22, ch = h - top - bottom;
+  const max = Math.max(...t.map(x => x.per), lastCalc.petrol || 0) * 1.12;
+  const n = t.length, gap = Math.min(10, w / n * .3), bw = Math.min(34, (w - gap * (n - 1)) / n);
+  const total = n * bw + (n - 1) * gap, x0 = (w - total) / 2;
+  let out = '';
+  t.forEach((x, i) => {
+    const bh = Math.max(3, x.per / max * ch), bx = x0 + i * (bw + gap), by = top + ch - bh, isLast = i === n - 1;
+    out += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${Math.min(6, bw / 3).toFixed(1)}" fill="var(--red)" opacity="${isLast ? 1 : .42}" stroke="none"><title>${esc(dShort(x.to.date))}: ${fmt(x.per, 1)} l/100 km over ${fmt(x.km, 0)} km</title></rect>`;
+    if (isLast || n <= 6) out += `<text x="${(bx + bw / 2).toFixed(1)}" y="${(by - 6).toFixed(1)}" text-anchor="middle" class="vl">${fmt(x.per, 1)}</text>`;
+    if (n <= 8 || i % 2 === (n - 1) % 2) out += `<text x="${(bx + bw / 2).toFixed(1)}" y="${h - 5}" text-anchor="middle">${esc(dShort(x.to.date))}</text>`;
+  });
+  if (lastCalc.petrol) {
+    const ay = top + ch - lastCalc.petrol / max * ch;
+    out = `<line x1="0" x2="${w}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" class="avg"/>` + out;
+  }
+  svg.innerHTML = out;
+  $('tankAvg').textContent = 'avg ' + fmt(lastCalc.petrol, 1) + ' l/100 km';
+}
+new ResizeObserver(() => drawTanks()).observe($('tankChart'));
+
+/* ---------------- render ---------------- */
+const ICON = {
+  petrol: '<svg viewBox="0 0 24 24"><path d="M4 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16M3 21h13M4 10h11"/><path d="M15 8h2a2 2 0 0 1 2 2v6.5a1.5 1.5 0 0 0 3 0V8l-3-3"/></svg>',
+  charge: '<svg viewBox="0 0 24 24"><path d="M13 2 5 13h6l-1 9 8-11h-6l1-9Z"/></svg>'
+};
+function render() {
+  const c = lastCalc = calc(S.entries);
+  $('carName').textContent = S.car || 'My car';
+  $('carSub').textContent = c.maxOdo ? fmt(c.maxOdo, 0) + ' km · ' + S.entries.length + ' entries' : 'Fuel and charging log';
+
+  const scale = (v, steps) => steps.find(x => v == null || v * 1.25 <= x) ?? steps[steps.length - 1];
+  gauge($('gP'), {value: c.petrol, max: scale(c.petrol, [10, 15, 20, 30]), cls: 'p', label: 'Petrol', unit: 'l / 100 km', dec: 1});
+  gauge($('gE'), {value: c.elec, max: scale(c.elec, [5, 10, 20, 30, 40]), cls: 'e', label: 'Electric', unit: 'kWh / 100 km', dec: 1});
+
+  $('costBig').textContent = fmt(c.cost, 2);
+  $('costKm').textContent = c.cost == null ? '–' : '€' + fmt(c.cost / 100, 3);
+  $('distKm').textContent = c.dist ? fmt(c.dist, 0) : '–';
+  const sp = c.spP + c.spE;
+  const sEl = $('split');
+  sEl.querySelector('.p').style.width = sp ? (c.spP / sp * 100) + '%' : '0';
+  sEl.querySelector('.e').style.width = sp ? (c.spE / sp * 100) + '%' : '0';
+  $('spP').textContent = eur(c.spP, 0); $('spE').textContent = eur(c.spE, 0);
+
+  $('mMonth').textContent = eur(c.month, 0);
+  $('mMonthSub').textContent = c.monthN ? [c.monthL ? fmt(c.monthL, 0) + ' l' : '', c.monthK ? fmt(c.monthK, 0) + ' kWh' : ''].filter(Boolean).join(' · ') : 'nothing yet';
+  $('mYearLbl').textContent = 'In ' + new Date().getFullYear();
+  $('mYear').textContent = eur(c.year, 0);
+  $('mYearSub').textContent = c.yearN ? c.yearN + ' entr' + (c.yearN === 1 ? 'y' : 'ies') : 'nothing yet';
+
+  drawTanks();
+
+  // welcome + backup nag
+  $('welcome').hidden = S.entries.length >= 2;
+  $('wKey').classList.toggle('done', !!getKey());
+  const days = S.lastBackup ? (Date.now() - Date.parse(S.lastBackup)) / 864e5 : Infinity;
+  const nag = S.entries.length >= 4 && days > 45;
+  $('backupNag').hidden = !nag;
+  if (nag) $('nagText').textContent = S.lastBackup ? 'Last backup ' + Math.floor(days) + ' days ago. Your log only lives on this phone.' : 'Your log only lives on this phone. Save a backup to Drive.';
+
+  // latest entry card
+  const sorted = [...S.entries].sort((a, b) => String(b.date).localeCompare(a.date) || (b.odo || 0) - (a.odo || 0));
+  const lc = $('lastCard');
+  if (sorted[0]) { lc.hidden = false; lc.innerHTML = rowInner(sorted[0], true); lc.onclick = () => openForm(sorted[0]); }
+  else lc.hidden = true;
+
+  renderLog(sorted);
+}
+function rowInner(e, isLast) {
+  const ch = e.type === 'charge', u = ch ? 'kWh' : 'l';
+  const unit = e.unit ?? (e.qty ? e.total / e.qty : null);
+  const title = ch ? fmt(e.qty, 1) + ' kWh' : fmt(e.qty, 2) + ' l' + (e.grade ? ' ' + e.grade : '');
+  const sub = [isLast ? 'Latest · ' + dShort(e.date) : dShort(e.date), e.odo ? fmt(e.odo, 0) + ' km' : 'no km', e.station].filter(Boolean).join(' · ');
+  return `<span class="ei ${ch ? 'charge' : 'petrol'}">${ICON[ch ? 'charge' : 'petrol']}</span>
+    <span class="et"><b>${esc(title)}${!ch && e.full === false ? '<span class="part">part</span>' : ''}${e.missed ? '<span class="part gap">gap before</span>' : ''}</b><span>${esc(sub)}</span></span>
+    <span class="ea"><b>${esc(eur(e.total))}</b><span>${unit != null ? esc('€' + fmt(unit, 3) + '/' + u) : ''}</span></span>`;
+}
+function renderLog(sorted) {
+  const list = $('logList'); list.textContent = '';
+  $('logEmpty').hidden = !!sorted.length;
+  $('logCount').textContent = sorted.length ? sorted.length + ' entr' + (sorted.length === 1 ? 'y' : 'ies') : '';
+  const groups = new Map();
+  for (const e of sorted) { const k = String(e.date).slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+  for (const [k, arr] of groups) {
+    const [y, m] = k.split('-');
+    const h = document.createElement('div'); h.className = 'mhead';
+    h.innerHTML = `<b>${esc((MONTHS[+m - 1] || '?') + ' ' + y)}</b><span>${esc(eur(arr.reduce((s, e) => s + (e.total || 0), 0)))}</span>`;
+    const box = document.createElement('div'); box.className = 'rows';
+    for (const e of arr) { const b = document.createElement('button'); b.className = 'erow'; b.type = 'button'; b.innerHTML = rowInner(e); b.onclick = () => openForm(e); box.append(b); }
+    list.append(h, box);
+  }
+}
+
+/* ---------------- navigation ---------------- */
+let view = 'cockpit';
+function go(v) {
+  view = v;
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
+  $('openSettings').classList.toggle('on', v === 'settings');
+  if (v === 'settings') fillSettings();
+  window.scrollTo({top: 0});
+  if (v === 'cockpit') drawTanks();
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => go(t.dataset.view)));
+$('openSettings').addEventListener('click', () => go(view === 'settings' ? 'cockpit' : 'settings'));
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
+
+/* ---------------- sheets ---------------- */
+let openSheet = null;
+function showSheet(id) {
+  if (openSheet) $(openSheet).hidden = true;
+  openSheet = id; $('scrim').hidden = false; $(id).hidden = false; $(id).scrollTop = 0;
+  document.body.style.overflow = 'hidden';
+}
+function closeSheet() {
+  if (openSheet) $(openSheet).hidden = true;
+  openSheet = null; $('scrim').hidden = true; document.body.style.overflow = '';
+}
+$('scrim').addEventListener('click', closeSheet);
+$('formClose').addEventListener('click', closeSheet);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && openSheet) closeSheet(); });
+$('fab').addEventListener('click', () => showSheet('addSheet'));
+$('chManual').addEventListener('click', () => openForm(null));
+$('chScan').addEventListener('click', () => {
+  if (!getKey()) { closeSheet(); go('settings'); toast('Add your Claude API key first. Or enter the fill-up by hand.'); $('apiKey').focus(); return; }
+  if (!navigator.onLine) { toast('No signal. Enter it by hand for now.'); openForm(null); return; }
+  $('pick').click();
+});
+
+/* ---------------- form ---------------- */
+let editing = null, fType = 'petrol';
+function setType(t) {
+  fType = t === 'charge' ? 'charge' : 'petrol';
+  document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.type === fType));
+  const ch = fType === 'charge';
+  $('qtyLab').textContent = ch ? 'kWh charged' : 'Litres';
+  $('unitLab').textContent = ch ? '€ per kWh' : '€ per litre';
+  $('gradeF').hidden = ch; $('fullF').hidden = ch;
+  $('stationF').classList.toggle('span2', ch);
+  $('formTitle').textContent = (editing ? 'Edit ' : 'New ') + (ch ? 'charge' : 'fill-up');
+}
+document.querySelectorAll('#seg button').forEach(b => b.addEventListener('click', () => setType(b.dataset.type)));
+function openForm(e, note, lowConf) {
+  editing = e && e.id && S.entries.some(x => x.id === e.id) ? e.id : null;
+  $('fQty').value = e?.qty ?? ''; $('fTotal').value = e?.total ?? '';
+  $('fOdo').value = e?.odo ?? ''; $('fDate').value = e?.date || today();
+  $('fUnit').value = e?.unit ?? ''; $('fGrade').value = e?.grade || '';
+  $('fStation').value = e?.station || ''; $('fFull').checked = e?.full !== false;
+  $('fNote').value = e?.note || ''; $('fMissed').checked = !!e?.missed;
+  $('formMsg').textContent = ''; $('formMsg').className = 'msg';
+  resetAck();
+  const n = $('aiNote'); n.hidden = !note; n.textContent = note || ''; n.classList.toggle('low', !!lowConf);
+  $('delBtn').hidden = !editing; $('delBtn').textContent = 'Delete entry'; delete $('delBtn').dataset.sure;
+  setType(e?.type || 'petrol');
+  showSheet('formSheet');
+}
+function formMsg(t, cls = 'err') { const m = $('formMsg'); m.textContent = t; m.className = 'msg ' + cls; }
+
+/* ---- data checks: odometer order, big jumps, duplicates ---- */
+const JUMP_KM = 3000;
+function checks(doc) {
+  const out = [], others = S.entries.filter(x => x.id !== doc.id);
+  if (doc.odo) {
+    const withOdo = others.filter(x => x.odo > 0);
+    const before = withOdo.filter(x => x.date < doc.date || (x.date === doc.date && x.created < (doc.created || '~')))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.odo - a.odo)[0];
+    const after = withOdo.filter(x => x.date > doc.date).sort((a, b) => a.date.localeCompare(b.date) || a.odo - b.odo)[0];
+    if (before && doc.odo < before.odo)
+      out.push(`The odometer (${fmt(doc.odo, 0)} km) is lower than on ${dShort(before.date)} (${fmt(before.odo, 0)} km).`);
+    else if (after && doc.odo > after.odo)
+      out.push(`The odometer (${fmt(doc.odo, 0)} km) is higher than on the later entry from ${dShort(after.date)} (${fmt(after.odo, 0)} km).`);
+    else if (before && doc.odo - before.odo > JUMP_KM && !doc.missed)
+      out.push(`That's ${fmt(doc.odo - before.odo, 0)} km since ${dShort(before.date)}. Typo, or did you miss logging an entry? If so, switch on "Missed an entry before this".`);
+  }
+  const dup = findDuplicate(doc, others);
+  if (dup) out.push(`This looks like a duplicate of the ${dup.type === 'charge' ? 'charge' : 'fill-up'} on ${dShort(dup.date)} (${dup.type === 'charge' ? fmt(dup.qty, 1) + ' kWh' : fmt(dup.qty, 2) + ' l'}, ${eur(dup.total)}).`);
+  return out;
+}
+function findDuplicate(doc, others = S.entries.filter(x => x.id !== doc.id)) {
+  const near = (a, b, tol) => a != null && b != null && Math.abs(a - b) <= tol;
+  const dayGap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
+  return others.find(x => x.type === doc.type && near(x.qty, doc.qty, .011) && near(x.total, doc.total, .011) && dayGap(x.date, doc.date) <= 1) || null;
+}
+let ackSig = null;
+function resetAck() { ackSig = null; $('saveBtn').textContent = 'Save'; $('saveBtn').classList.remove('warn'); }
+$('form').addEventListener('input', () => { if (ackSig) { resetAck(); $('formMsg').textContent = ''; } });
+
+$('form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const qty = num($('fQty').value), total = num($('fTotal').value);
+  if (!qty || qty <= 0) return formMsg(fType === 'charge' ? 'Enter the kWh charged.' : 'Enter the litres.');
+  if (total == null || total < 0) return formMsg('Enter the total you paid.');
+  if (!$('fDate').value) return formMsg('Enter the date.');
+  const unit = num($('fUnit').value);
+  const old = editing ? S.entries.find(x => x.id === editing) : null;
+  const doc = {
+    id: editing || uid(), type: fType, date: $('fDate').value, odo: km($('fOdo').value), qty, total,
+    unit: unit ?? +(total / qty).toFixed(3), grade: fType === 'petrol' ? $('fGrade').value.trim() : '',
+    station: $('fStation').value.trim(), full: fType === 'petrol' ? $('fFull').checked : false,
+    note: $('fNote').value.trim(), missed: $('fMissed').checked,
+    created: old?.created || new Date().toISOString(), updated: new Date().toISOString()
+  };
+  const warns = checks(doc);
+  const sig = JSON.stringify([warns, doc.odo, doc.qty, doc.total, doc.date, doc.type]);
+  if (warns.length && ackSig !== sig) {
+    ackSig = sig;
+    formMsg(warns.join(' ') + ' Check it, or tap Save anyway.', 'warn');
+    $('saveBtn').textContent = 'Save anyway'; $('saveBtn').classList.add('warn');
+    $('formMsg').scrollIntoView({behavior: 'smooth', block: 'center'});
+    return;
+  }
+  const prev = S.entries;
+  S.entries = editing ? S.entries.map(x => x.id === editing ? doc : x) : [...S.entries, doc];
+  if (!persist()) { S.entries = prev; return; }
+  closeSheet(); render();
+  toast(doc.odo ? 'Saved' : 'Saved. Add the km next time so the averages can use it.');
+});
+$('delBtn').addEventListener('click', () => {
+  const b = $('delBtn');
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to delete'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Delete entry'; }, 4000); return; }
+  S.entries = S.entries.filter(x => x.id !== editing); persist(); closeSheet(); render(); toast('Deleted');
+});
+$('fTotal').addEventListener('blur', autoUnit); $('fQty').addEventListener('blur', autoUnit);
+function autoUnit() {
+  const q = num($('fQty').value), t = num($('fTotal').value);
+  if (q && t != null && !$('fUnit').value) $('fUnit').placeholder = (t / q).toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + ' (auto)';
+}
+
+/* ---------------- Claude ---------------- */
+const RECEIPT = `You read photos of a car owner's fuel and charging records from Germany. The images can include: a petrol station receipt (Tankquittung / Kassenbon), a charging receipt or charging-app screenshot (EnBW, Plugsurfing, a city or workplace charger, etc.), and/or a photo of the car's dashboard showing the total odometer (Kilometerstand).
+Rules:
+- German numbers use a comma as the decimal separator (1,849 = 1.849). Return plain JSON numbers with a dot.
+- quantity = litres of fuel, or kWh charged. total = euros paid for the fuel or charging only, gross incl. MwSt. If the receipt has other items (snacks, car wash), leave them out of total and mention them in notes.
+- unit_price = € per litre or € per kWh as printed.
+- odometer = total km from a dashboard photo only. Never use a trip counter or the range. null if there is no dashboard photo.
+- date as YYYY-MM-DD. Do not guess anything that is not visible: use null.
+Reply with only this JSON object, nothing else:
+{"type":"petrol"|"charge"|"unknown","date":string|null,"station":string|null,"quantity":number|null,"unit_price":number|null,"total":number|null,"fuel_grade":string|null,"odometer":number|null,"confidence":"high"|"medium"|"low","notes":string|null}`;
+const DASH = `This is a photo of a car dashboard. Read the TOTAL odometer in km (not a trip counter, not the range). Reply with only JSON: {"odometer":number|null}`;
+
+async function toJpegB64(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const s = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+    return {type: 'image/jpeg', data: c.toDataURL('image/jpeg', .85).split(',')[1]};
+  } catch {
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw {code: 'format'};
+    const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(file); });
+    return {type: file.type, data};
+  }
+}
+async function askClaude(prompt, imgs, signal, maxTokens = 700) {
+  const key = getKey(); if (!key) throw {code: 'nokey'};
+  const content = imgs.map(i => ({type: 'image', source: {type: 'base64', media_type: i.type, data: i.data}}));
+  content.push({type: 'text', text: prompt});
+  let res;
+  try {
+    res = await fetch(API, {method: 'POST', signal, headers: {
+      'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    }, body: JSON.stringify({model: S.model || 'claude-sonnet-5-5', max_tokens: maxTokens, messages: [{role: 'user', content}]})});
+  } catch (e) { if (e.name === 'AbortError') throw e; throw {code: 'network'}; }
+  if (!res.ok) { let m = ''; try { m = (await res.json()).error?.message || ''; } catch {} throw {code: res.status, message: m}; }
+  const j = await res.json();
+  return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+}
+const parseJSON = t => { const m = String(t).match(/\{[\s\S]*\}/); if (!m) throw {code: 'parse'}; return JSON.parse(m[0]); };
+function claudeError(e) {
+  if (e?.name === 'AbortError') return null;
+  const c = e?.code;
+  if (c === 'nokey') return 'Add your Claude API key in Settings first.';
+  if (c === 'network') return 'No connection to Claude. Check your signal or enter it by hand.';
+  if (c === 'format') return 'That photo format can\'t be read. Try a screenshot or JPEG.';
+  if (c === 401) return 'Your API key was rejected. Check it in Settings.';
+  if (c === 403) return 'This key isn\'t allowed to do that. Check it in Settings.';
+  if (c === 429 || c === 529) return 'Claude is busy right now. Try again in a minute.';
+  if (c === 400 && /credit/i.test(e.message || '')) return 'Your API credit is used up. Top up at platform.claude.com.';
+  if (c === 404) return 'That model isn\'t available on your key. Pick the other one in Settings.';
+  if (c === 'parse') return 'Couldn\'t make sense of the receipt. Try a sharper photo.';
+  return 'Reading failed' + (e?.message ? ': ' + e.message : '') + '. Enter it by hand.';
+}
+
+let readAbort = null;
+$('pick').addEventListener('change', async ev => {
+  const files = [...(ev.target.files || [])].slice(0, 3); ev.target.value = '';
+  if (!files.length) return;
+  closeSheet();
+  const rImg = $('rImg'); try { rImg.style.backgroundImage = `url(${URL.createObjectURL(files[0])})`; } catch {}
+  $('reading').hidden = false; readAbort = new AbortController();
+  try {
+    const imgs = await Promise.all(files.map(toJpegB64));
+    const r = parseJSON(await askClaude(RECEIPT, imgs, readAbort.signal));
+    const e = {
+      type: r.type === 'charge' ? 'charge' : 'petrol',
+      date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(),
+      odo: km(r.odometer), qty: num(r.quantity), total: num(r.total), unit: num(r.unit_price),
+      grade: r.fuel_grade || '', station: r.station || '', full: true
+    };
+    if (e.qty && e.total == null && e.unit) e.total = +(e.qty * e.unit).toFixed(2);
+    if (e.total && e.qty == null && e.unit) e.qty = +(e.total / e.unit).toFixed(2);
+    const bits = ['Read by Claude' + (r.confidence ? ', ' + r.confidence + ' confidence' : '') + '. Check the numbers.'];
+    if (r.type === 'unknown') bits.push('Not sure if this is fuel or charging.');
+    if (!e.odo) bits.push('Add the km, or tap Read dash.');
+    if (r.notes) bits.push(String(r.notes));
+    const dup = findDuplicate(e);
+    if (dup) bits.unshift(`Heads up: you already logged this on ${dShort(dup.date)}.`);
+    $('reading').hidden = true;
+    openForm(e, bits.join(' '), r.confidence === 'low' || !!dup);
+  } catch (err) {
+    $('reading').hidden = true;
+    const m = claudeError(err); if (m) toast(m);
+  } finally { readAbort = null; }
+});
+$('rCancel').addEventListener('click', () => { readAbort?.abort(); $('reading').hidden = true; });
+
+$('dashBtn').addEventListener('click', () => {
+  if (!getKey()) return formMsg('Add your API key in Settings to read the dash. Or type the km.');
+  if (!navigator.onLine) return formMsg('No signal. Type the km for now.');
+  $('dashPick').click();
+});
+$('dashPick').addEventListener('change', async ev => {
+  const f = ev.target.files?.[0]; ev.target.value = ''; if (!f) return;
+  formMsg('Reading the odometer…', '');
+  try {
+    const r = parseJSON(await askClaude(DASH, [await toJpegB64(f)], undefined, 100));
+    const k = km(r.odometer);
+    if (k) { $('fOdo').value = k; formMsg('Odometer read: ' + fmt(k, 0) + ' km. Check it.', 'ok'); }
+    else formMsg('Couldn\'t find the odometer in that photo. Type it instead.');
+  } catch (err) { formMsg(claudeError(err) || ''); }
+});
+
+/* ---------------- settings ---------------- */
+function fillSettings() {
+  const k = getKey();
+  $('apiKey').value = k; $('apiKey').type = 'password'; $('toggleKey').textContent = 'Show';
+  $('model').value = S.model || 'claude-sonnet-5-5';
+  $('carInput').value = S.car || '';
+  $('keyMsg').textContent = k ? 'Key saved on this phone.' : ''; $('keyMsg').className = 'msg' + (k ? ' ok' : '');
+  $('backupInfo').textContent = S.lastBackup
+    ? 'Last backup: ' + new Date(S.lastBackup).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'}) + '. Your log lives only on this phone.'
+    : 'No backup yet. Your log lives only on this phone, so save one to Google Drive now and then.';
+  $('backupMsg').textContent = '';
+}
+$('toggleKey').addEventListener('click', () => { const i = $('apiKey'); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; $('toggleKey').textContent = show ? 'Hide' : 'Show'; });
+$('saveKey').addEventListener('click', () => {
+  const k = $('apiKey').value.trim(); const m = $('keyMsg');
+  if (k && !/^sk-ant-/.test(k)) { m.textContent = 'That doesn\'t look like a Claude key (they start with sk-ant-).'; m.className = 'msg err'; return; }
+  setKey(k); m.textContent = k ? 'Key saved on this phone.' : 'Key removed.'; m.className = 'msg ok'; render();
+});
+$('testKey').addEventListener('click', async () => {
+  const m = $('keyMsg'); const k = $('apiKey').value.trim();
+  if (!k) { m.textContent = 'Paste a key first.'; m.className = 'msg err'; return; }
+  setKey(k); m.textContent = 'Testing…'; m.className = 'msg';
+  try { await askClaude('Reply with the word OK.', [], undefined, 5); m.textContent = 'Key works. You\'re ready to scan.'; m.className = 'msg ok'; render(); }
+  catch (e) { m.textContent = claudeError(e) || 'Cancelled'; m.className = 'msg err'; }
+});
+$('model').addEventListener('change', () => { S.model = $('model').value; persist(); toast('Model saved'); });
+$('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim() || 'My car'; persist(); render(); });
+
+function stamp() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+async function deliver(name, text, mime) {
+  const file = new File([text], name, {type: mime});
+  try { if (navigator.canShare?.({files: [file]})) { await navigator.share({files: [file], title: name}); return 'shared'; } }
+  catch (e) { if (e.name === 'AbortError') return 'cancelled'; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return 'downloaded';
+}
+async function backup() {
+  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, entries: S.entries}, null, 1);
+  const r = await deliver('fuel-log-backup-' + stamp() + '.json', data, 'application/json');
+  if (r === 'cancelled') return;
+  S.lastBackup = new Date().toISOString(); persist(); render(); if (view === 'settings') fillSettings();
+  $('backupMsg').textContent = r === 'shared' ? 'Backup handed over. Save it to Google Drive.' : 'Backup file saved to your downloads.'; $('backupMsg').className = 'msg ok';
+  toast('Backup made');
+}
+$('exportJson').addEventListener('click', backup);
+$('nagBackup').addEventListener('click', backup);
+$('importBtn').addEventListener('click', () => $('importPick').click());
+$('importPick').addEventListener('change', async ev => {
+  const f = ev.target.files?.[0]; ev.target.value = ''; if (!f) return;
+  const m = $('backupMsg');
+  try {
+    const j = JSON.parse(await f.text());
+    const list = Array.isArray(j) ? j : j.entries;
+    if (!Array.isArray(list)) throw new Error('not a Fuel Log backup');
+    const clean = list.filter(e => e && (e.type === 'petrol' || e.type === 'charge') && num(e.qty) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
+      .map(e => ({id: String(e.id || uid()), type: e.type, date: e.date, odo: km(e.odo), qty: num(e.qty), total: num(e.total) ?? 0, unit: num(e.unit),
+        grade: String(e.grade || ''), station: String(e.station || ''), full: e.type === 'petrol' ? e.full !== false : false, note: String(e.note || ''), missed: !!e.missed, created: e.created || new Date().toISOString()}));
+    const byId = new Map(S.entries.map(e => [e.id, e])); let added = 0;
+    for (const e of clean) { if (!byId.has(e.id)) added++; byId.set(e.id, e); }
+    S.entries = [...byId.values()]; if (j.car && !S.entries.length) S.car = j.car;
+    persist(); render();
+    m.textContent = 'Restored ' + clean.length + ' entries (' + added + ' new).'; m.className = 'msg ok';
+  } catch (e) { m.textContent = 'Could not read that file: ' + (e.message || e); m.className = 'msg err'; }
+});
+$('exportCsv').addEventListener('click', async () => {
+  const h = ['date', 'type', 'odometer_km', 'quantity', 'unit', 'total_eur', 'unit_price_eur', 'full_tank', 'missed_entry_before', 'fuel', 'station', 'note'];
+  const q = v => { v = v == null ? '' : String(v); return /[",\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const rows = [...S.entries].sort((a, b) => String(a.date).localeCompare(b.date))
+    .map(e => [e.date, e.type, e.odo ?? '', e.qty, e.type === 'charge' ? 'kWh' : 'l', e.total, e.unit ?? '', e.type === 'petrol' ? (e.full ? 'yes' : 'no') : '', e.missed ? 'yes' : '', e.grade, e.station, e.note].map(q).join(','));
+  await deliver('fuel-log-' + stamp() + '.csv', [h.join(','), ...rows].join('\n'), 'text/csv');
+});
+$('wipe').addEventListener('click', () => {
+  const b = $('wipe');
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again: this can\'t be undone'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Delete all entries'; }, 4000); return; }
+  S.entries = []; persist(); render(); b.textContent = 'Delete all entries'; delete b.dataset.sure; toast('All entries deleted');
+});
+
+/* ---------------- start ---------------- */
+load(); render();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+})();
