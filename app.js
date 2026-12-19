@@ -482,8 +482,9 @@ $('testKey').addEventListener('click', async () => {
   const m = $('keyMsg'); const k = $('apiKey').value.trim();
   if (!k) { m.textContent = 'Paste a key first.'; m.className = 'msg err'; return; }
   setKey(k); m.textContent = 'Testing…'; m.className = 'msg';
-  try { await askClaude('Reply with the word OK.', [], undefined, 5); m.textContent = 'Key works. You\'re ready to scan.'; m.className = 'msg ok'; render(); }
-  catch (e) { m.textContent = claudeError(e) || 'Cancelled'; m.className = 'msg err'; }
+  try { await askClaude('Reply with the word OK.', [], undefined, 5); m.textContent = 'Key works. You\'re ready to scan.'; m.className = 'msg ok'; }
+  catch (e) { m.textContent = claudeError(e) || 'Cancelled'; m.className = 'msg err'; return; }
+  try { render(); } catch {}
 });
 $('model').addEventListener('change', () => { S.model = $('model').value; persist(); toast('Model saved'); });
 $('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim() || 'My car'; persist(); render(); });
