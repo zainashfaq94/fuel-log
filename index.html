@@ -13,7 +13,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="barlow-semi-condensed-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=6">
+<link rel="stylesheet" href="app.css?v=7">
 </head>
 <body>
 
@@ -58,7 +58,11 @@
       <div class="lbl">Running cost</div>
       <div class="cost-big"><span id="costBig">–</span><small>€ / 100 km</small></div>
       <div class="cost-stats">
-        <div><b id="costKm">–</b><span>€ per km</span></div>
+        <div><b id="costKmP">–</b><span><i class="dot p"></i>petrol / km</span></div>
+        <div><b id="costKmE">–</b><span><i class="dot e"></i>electric / km</span></div>
+        <div><b id="costKm">–</b><span>overall / km</span></div>
+      </div>
+      <div class="cost-stats two">
         <div><b id="distKm">–</b><span>km tracked</span></div>
         <div><b id="spTot">€0</b><span>spent</span></div>
       </div>
@@ -269,6 +273,6 @@
 <input type="file" id="importPick" accept=".json,application/json" hidden>
 <input type="file" id="tripPick" accept=".zip,.csv,application/zip,text/csv,text/comma-separated-values" multiple hidden>
 
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

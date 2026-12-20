@@ -217,13 +217,16 @@ function calc(list) {
   const segs = []; let cur = [];
   for (const e of withOdo) { if (e.missed && cur.length) { segs.push(cur); cur = []; } cur.push(e); }
   if (cur.length) segs.push(cur);
-  let dist = 0, kwh = 0, cost = 0;
+  let dist = 0, kwh = 0, cost = 0, costP = 0, costE = 0;
   for (const sg of segs) {
     if (sg.length < 2) continue;
     const a = sg[0], z = sg[sg.length - 1];
     dist += z.odo - a.odo;
     const inSeg = list.filter(e => e !== a && (e.odo > 0 ? sg.includes(e) : String(e.date) > String(a.date) && String(e.date) <= String(z.date)));
-    for (const e of inSeg) { cost += e.total || 0; if (e.type === 'charge') kwh += e.qty || 0; }
+    for (const e of inSeg) {
+      cost += e.total || 0;
+      if (e.type === 'charge') { kwh += e.qty || 0; costE += e.total || 0; } else costP += e.total || 0;
+    }
   }
   const sum = (arr, k) => arr.reduce((s, e) => s + (e[k] || 0), 0);
   const y = String(new Date().getFullYear()), m = today().slice(0, 7);
@@ -233,6 +236,8 @@ function calc(list) {
     petrol: tk > 0 ? tl / tk * 100 : null,
     elec: dist > 0 ? kwh / dist * 100 : null,
     cost: dist > 0 ? cost / dist * 100 : null,
+    // Cost per km split by what was paid for, over the same km, so petrol + electric = overall.
+    perKmP: dist > 0 ? costP / dist : null, perKmE: dist > 0 ? costE / dist : null, perKm: dist > 0 ? cost / dist : null,
     spP: sum(list.filter(e => e.type === 'petrol'), 'total'),
     spE: sum(list.filter(e => e.type === 'charge'), 'total'),
     year: sum(yr, 'total'), yearN: yr.length,
@@ -319,7 +324,8 @@ function render() {
   $('emptyCard').hidden = has; $('tankCard').hidden = !has; $('pairCards').hidden = !has;
   $('gaugeHint').hidden = c.petrol != null;
   $('keyBanner').hidden = !!getKey();
-  $('costKm').textContent = c.cost == null ? '–' : '€' + fmt(c.cost / 100, 3);
+  const perKm = v => v == null ? '–' : '€' + fmt(v, 3);
+  $('costKmP').textContent = perKm(c.perKmP); $('costKmE').textContent = perKm(c.perKmE); $('costKm').textContent = perKm(c.perKm);
   $('distKm').textContent = c.dist ? fmt(c.dist, 0) : '–';
   const sp = c.spP + c.spE;
   const sEl = $('split');

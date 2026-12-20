@@ -85,7 +85,9 @@ a{color:var(--blue)}
 .cost-stats div{display:flex;flex-direction:column}
 .cost-stats div+div{padding-left:12px;border-left:1px solid var(--line)}
 .cost-stats b{font:500 20px/1.2 "Barlow SC",sans-serif;font-variant-numeric:tabular-nums}
-.cost-stats span{font-size:12px;color:var(--mute)}
+.cost-stats span{font-size:12px;color:var(--mute);display:flex;align-items:center;gap:5px}
+.cost-stats.two{grid-template-columns:repeat(2,1fr);margin-top:10px}
+.cost-stats.two b{font-size:17px}
 .split{display:flex;height:8px;border-radius:8px;overflow:hidden;background:var(--s3);margin:16px 0 10px;gap:2px}
 .split i{display:block;height:100%;width:0;transition:width .6s ease}
 .split .p{background:var(--red)}.split .e{background:var(--blue)}
@@ -250,3 +252,4 @@ input:focus,select:focus{border-color:#4a4a55;outline:none}
 .alert.info{background:#0c1a20;border:1px solid #17384a;color:#bfe9fa}
 .odohint{color:var(--blue);font-size:12.5px;margin-top:-4px}
 @media (max-width:420px){.tstats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}}
+.cost-stats .dot{margin-right:0;width:7px;height:7px}
