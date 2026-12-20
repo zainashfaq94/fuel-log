@@ -246,6 +246,88 @@ function calc(list) {
   };
 }
 
+/* ---------------- periods ----------------
+   Averages for a stretch of time: the last tank, a calendar month, or everything.
+   Petrol is only known per full tank, so each tank's litres and cost are spread over the km
+   driven on it: by the car's own litres where the trip log covers the tank, otherwise by km. */
+const PKEY = 'fuellog.period';
+let P = {kind: 'tank', off: 0};
+try { const j = JSON.parse(localStorage.getItem(PKEY) || 'null'); if (j && ['tank', 'month', 'all'].includes(j.kind)) P = {kind: j.kind, off: 0}; } catch {}
+const savePeriod = () => { try { localStorage.setItem(PKEY, JSON.stringify({kind: P.kind})); } catch {} };
+
+function tankIntervals() {
+  const p = S.entries.filter(e => e.type === 'petrol' && e.odo > 0).map(e => ({e, t: entryTs(e)}))
+    .sort((a, b) => a.e.odo - b.e.odo || a.t - b.t);
+  const out = []; let A = null, l = 0, cost = 0;
+  for (const x of p) {
+    if (x.e.missed) { A = x.e.full ? x : null; l = 0; cost = 0; continue; }   // a forgotten fill-up breaks the chain
+    if (!A) { if (x.e.full) A = x; continue; }
+    l += x.e.qty || 0; cost += x.e.total || 0;
+    if (x.e.full) { if (x.e.odo > A.e.odo && x.t > A.t) out.push({A, B: x, km: x.e.odo - A.e.odo, l, cost}); A = x; l = 0; cost = 0; }
+  }
+  return out;
+}
+function readings() {
+  return S.entries.filter(e => e.odo > 0).map(e => ({odo: e.odo, t: entryTs(e)})).sort((a, b) => a.t - b.t || a.odo - b.odo);
+}
+// Odometer at any moment between two readings: follows the trip log where it has journeys, else straight-line in time.
+function odoAt(R, t) {
+  let a = null, b = null;
+  for (const r of R) { if (r.t <= t) a = r; else { b = r; break; } }
+  if (!a) return R.length ? R[0].odo : 0;
+  if (!b || a.t === t) return a.odo;
+  const logged = tripSum(a.t, b.t);
+  const f = logged > 0 ? tripSum(a.t, t) / logged : (t - a.t) / (b.t - a.t);
+  return a.odo + (b.odo - a.odo) * f;
+}
+function periodRange() {
+  if (P.kind === 'tank') {
+    const I = tankIntervals(); if (!I.length) return null;
+    P.off = Math.max(-(I.length - 1), Math.min(0, P.off));
+    const t = I[I.length - 1 + P.off];
+    return {from: t.A.t, to: t.B.t, label: dShort(t.A.e.date) + ' – ' + dShort(t.B.e.date),
+      canPrev: P.off > -(I.length - 1), canNext: P.off < 0};
+  }
+  if (P.kind === 'month') {
+    const n = new Date(); const d = new Date(n.getFullYear(), n.getMonth() + P.off, 1);
+    const R = readings(); const first = R.length ? R[0].t : Date.now();
+    const earliest = new Date(new Date(first).getFullYear(), new Date(first).getMonth(), 1).getTime();
+    return {from: d.getTime(), to: new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime(),
+      label: MONTHS[d.getMonth()] + ' ' + d.getFullYear(), canPrev: d.getTime() > earliest, canNext: P.off < 0};
+  }
+  const R = readings(); if (R.length < 2) return null;
+  const f = new Date(R[0].t), l = new Date(R[R.length - 1].t);
+  const ds = d => d.getDate() + ' ' + MONTHS[d.getMonth()] + (f.getFullYear() !== l.getFullYear() ? ' ' + d.getFullYear() : '');
+  return {from: -Infinity, to: Infinity, label: ds(f) + ' – ' + ds(l), canPrev: false, canNext: false};
+}
+function periodStats(rg) {
+  const R = readings();
+  const z = {km: 0, l: 0, pKm: 0, costP: 0, kwh: 0, costE: 0};
+  if (!rg || R.length < 2) return z;
+  const a = Math.max(rg.from, R[0].t), b = Math.min(rg.to, R[R.length - 1].t);
+  if (b > a) z.km = odoAt(R, b) - odoAt(R, a);
+  for (const I of tankIntervals()) {
+    const o0 = Math.max(a, I.A.t), o1 = Math.min(b, I.B.t); if (o1 <= o0) continue;
+    const dk = odoAt(R, o1) - odoAt(R, o0);
+    const carL = tripSum(I.A.t, I.B.t, T_L);
+    const share = carL > 1 ? tripSum(o0, o1, T_L) / carL : dk / I.km;
+    z.l += I.l * share; z.costP += I.cost * share; z.pKm += dk;
+  }
+  for (const e of S.entries) {
+    if (e.type !== 'charge') continue;
+    const t = entryTs(e);
+    if (t > a && t <= b) { z.kwh += e.qty || 0; z.costE += e.total || 0; }
+  }
+  const per = (v, k) => k > 1 ? v / k : null;
+  z.petrol = z.pKm > 1 ? z.l / z.pKm * 100 : null;
+  z.elec = per(z.kwh, z.km) != null ? z.kwh / z.km * 100 : null;
+  z.perKmP = per(z.costP, z.pKm);
+  z.perKmE = per(z.costE, z.km);
+  z.perKm = z.perKmP != null || z.perKmE != null ? (z.perKmP || 0) + (z.perKmE || 0) : null;
+  z.cost = z.perKm != null ? z.perKm * 100 : null;
+  return z;
+}
+
 /* ---------------- gauge ---------------- */
 function gauge(el, {value, max, cls, label, unit, dec}) {
   const cx = 100, cy = 96, r = 72, a0 = 135, sweep = 270;
@@ -314,24 +396,31 @@ function render() {
   $('carName').textContent = S.car || 'My car';
   $('carSub').textContent = c.maxOdo ? fmt(c.maxOdo, 0) + ' km · ' + S.entries.length + ' entries' : 'Fuel and charging log';
 
-  const scale = (v, steps) => steps.find(x => v == null || v * 1.25 <= x) ?? steps[steps.length - 1];
-  gauge($('gP'), {value: c.petrol, max: scale(c.petrol, [10, 15, 20, 30]), cls: 'p', label: 'Petrol', unit: 'l / 100 km', dec: 1});
-  gauge($('gE'), {value: c.elec, max: scale(c.elec, [5, 10, 20, 30, 40]), cls: 'e', label: 'Electric', unit: 'kWh / 100 km', dec: 1});
+  const rg = periodRange(), ps = periodStats(rg);
+  document.querySelectorAll('#pSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === P.kind));
+  $('pLabel').textContent = rg ? rg.label : (P.kind === 'tank' ? 'Needs two full tanks with km' : 'Needs two km readings');
+  $('pPrev').disabled = !rg?.canPrev; $('pNext').disabled = !rg?.canNext;
+  $('pNav').classList.toggle('static', P.kind === 'all');
 
-  $('costBig').textContent = fmt(c.cost, 2); $('costBig').classList.toggle('nil', c.cost == null);
-  $('spTot').textContent = eur(c.spP + c.spE, 0);
+  const scale = (v, steps) => steps.find(x => v == null || v * 1.25 <= x) ?? steps[steps.length - 1];
+  gauge($('gP'), {value: ps.petrol, max: scale(ps.petrol, [10, 15, 20, 30]), cls: 'p', label: 'Petrol', unit: 'l / 100 km', dec: 1});
+  gauge($('gE'), {value: ps.elec, max: scale(ps.elec, [5, 10, 20, 30, 40]), cls: 'e', label: 'Electric', unit: 'kWh / 100 km', dec: 1});
+
+  $('costBig').textContent = fmt(ps.cost, 2); $('costBig').classList.toggle('nil', ps.cost == null);
   const has = S.entries.length > 0;
-  $('emptyCard').hidden = has; $('tankCard').hidden = !has; $('pairCards').hidden = !has;
-  $('gaugeHint').hidden = c.petrol != null;
+  $('emptyCard').hidden = has; $('tankCard').hidden = !has; $('pairCards').hidden = !has; $('periodBar').hidden = !has;
+  $('gaugeHint').hidden = c.petrol != null && ps.km > 1;
+  $('gaugeHint').textContent = c.petrol == null ? 'Averages appear after two full tanks with the km logged.' : 'No km logged in this period yet.';
   $('keyBanner').hidden = !!getKey();
   const perKm = v => v == null ? '–' : '€' + fmt(v, 3);
-  $('costKmP').textContent = perKm(c.perKmP); $('costKmE').textContent = perKm(c.perKmE); $('costKm').textContent = perKm(c.perKm);
-  $('distKm').textContent = c.dist ? fmt(c.dist, 0) : '–';
-  const sp = c.spP + c.spE;
+  $('costKmP').textContent = perKm(ps.perKmP); $('costKmE').textContent = perKm(ps.perKmE); $('costKm').textContent = perKm(ps.perKm);
+  $('distKm').textContent = ps.km > 1 ? fmt(ps.km, 0) : '–';
+  const sp = ps.costP + ps.costE;
+  $('spTot').textContent = eur(sp, 0);
   const sEl = $('split');
-  sEl.querySelector('.p').style.width = sp ? (c.spP / sp * 100) + '%' : '0';
-  sEl.querySelector('.e').style.width = sp ? (c.spE / sp * 100) + '%' : '0';
-  $('spP').textContent = eur(c.spP, 0); $('spE').textContent = eur(c.spE, 0);
+  sEl.querySelector('.p').style.width = sp ? (ps.costP / sp * 100) + '%' : '0';
+  sEl.querySelector('.e').style.width = sp ? (ps.costE / sp * 100) + '%' : '0';
+  $('spP').textContent = eur(ps.costP, 0); $('spE').textContent = eur(ps.costE, 0);
 
   $('mMonth').textContent = eur(c.month, 0);
   $('mMonthSub').textContent = c.monthN ? [c.monthL ? fmt(c.monthL, 0) + ' l' : '', c.monthK ? fmt(c.monthK, 0) + ' kWh' : ''].filter(Boolean).join(' · ') : 'nothing yet';
@@ -676,6 +765,12 @@ $('testKey').addEventListener('click', async () => {
   catch (e) { m.textContent = claudeError(e) || 'Cancelled'; m.className = 'msg err'; return; }
   try { render(); } catch {}
 });
+$('pSeg').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]'); if (!b) return;
+  P = {kind: b.dataset.p, off: 0}; savePeriod(); render();
+});
+$('pPrev').addEventListener('click', () => { P.off--; render(); });
+$('pNext').addEventListener('click', () => { P.off = Math.min(0, P.off + 1); render(); });
 $('model').addEventListener('change', () => { S.model = $('model').value; persist(); toast('Model saved'); });
 $('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim() || 'My car'; persist(); render(); });
 

@@ -253,3 +253,15 @@ input:focus,select:focus{border-color:#4a4a55;outline:none}
 .odohint{color:var(--blue);font-size:12.5px;margin-top:-4px}
 @media (max-width:420px){.tstats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}}
 .cost-stats .dot{margin-right:0;width:7px;height:7px}
+
+/* period picker */
+.period{margin:0 0 12px}
+.pseg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--s2);border-radius:12px;padding:3px}
+.pseg button{min-height:36px;border-radius:9px;font-weight:600;font-size:14px;color:var(--mute)}
+.pseg button.on{background:var(--s3);color:var(--ink);box-shadow:0 0 0 1px var(--line) inset}
+.pnav{display:flex;align-items:center;justify-content:space-between;margin-top:6px}
+.pnav span{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.pnav button{width:40px;height:34px;display:grid;place-items:center;border-radius:9px;color:var(--ink,#fff)}
+.pnav button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pnav button:disabled{opacity:.2}
+.pnav.static button{visibility:hidden}

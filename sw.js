@@ -1,8 +1,8 @@
 /* Fuel Log service worker.
    Online: always fetch the latest files (so page and code never get out of step).
    Offline or very slow: fall back to the saved copy. */
-const CACHE = 'fuellog-v7';
-const FILES = ['./', 'index.html', 'app.css?v=7', 'app.js?v=7', 'manifest.webmanifest',
+const CACHE = 'fuellog-v8';
+const FILES = ['./', 'index.html', 'app.css?v=8', 'app.js?v=8', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'barlow-latin-400-normal.woff2', 'barlow-latin-500-normal.woff2', 'barlow-latin-600-normal.woff2',
   'barlow-semi-condensed-latin-300-normal.woff2', 'barlow-semi-condensed-latin-500-normal.woff2'];
