@@ -13,7 +13,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="barlow-semi-condensed-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=5">
+<link rel="stylesheet" href="app.css?v=6">
 </head>
 <body>
 
@@ -85,6 +85,19 @@
       <div class="card mini"><div class="lbl" id="mYearLbl">This year</div><b id="mYear">€0</b><span class="muted" id="mYearSub">nothing yet</span></div>
     </div>
 
+    <div class="card" id="tripCard" hidden>
+      <div class="card-h"><h3>From the trip log</h3><span class="muted small" id="tripRange"></span></div>
+      <div class="tstats">
+        <div><b id="tEv">–</b><span>electric-only km</span></div>
+        <div><b id="tCarL">–</b><span>car says l/100 km</span></div>
+        <div><b id="tCarK">–</b><span>car says kWh/100 km</span></div>
+        <div><b id="tKm">–</b><span>km logged</span></div>
+      </div>
+      <div class="evbar"><i id="evBar"></i></div>
+      <p class="hint" id="tripCalib"></p>
+      <div id="tripAlerts"></div>
+    </div>
+
     <button class="card last" id="lastCard" hidden></button>
   </section>
 
@@ -119,6 +132,17 @@
         </select>
       </label>
       <p class="muted small">Create a key at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>, add a little credit and set a low monthly spend limit.</p>
+    </div>
+
+    <div class="card set">
+      <h3>Trip log (myAudi)</h3>
+      <p class="muted" id="tripInfo">No trips yet.</p>
+      <div class="row wrap">
+        <button class="btn" id="tripImportBtn" type="button">Import trips</button>
+        <button class="ghost danger" id="tripWipe" type="button">Delete trip log</button>
+      </div>
+      <p class="msg" id="tripMsg"></p>
+      <p class="muted small">Export your trip data in the myAudi app and pick the zip file here (no need to unzip). Importing overlapping exports is safe: journeys already in the app are skipped. Import every month or so, as the export only reaches back a few months.</p>
     </div>
 
     <div class="card set">
@@ -197,14 +221,16 @@
       <div class="field span2">
         <label for="fOdo">Odometer (km)</label>
         <div class="row">
-          <input id="fOdo" inputmode="numeric" autocomplete="off" placeholder="e.g. 48210">
+          <input id="fOdo" inputmode="numeric" autocomplete="off" placeholder="e.g. 48210 (optional)">
           <button type="button" class="ghost sm" id="dashBtn">
             <svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5Z"/><circle cx="12" cy="12.5" r="3.4"/></svg>
             Read dash
           </button>
         </div>
+        <small class="odohint" id="odoHint" hidden>≈ Estimated from the trip log. Type the real km to replace it.</small>
       </div>
       <label class="field"><span>Date</span><input id="fDate" type="date"></label>
+      <label class="field"><span>Time (optional)</span><input id="fTime" type="time"></label>
       <label class="field"><span id="unitLab">€ per litre</span><input id="fUnit" inputmode="decimal" autocomplete="off" placeholder="auto"></label>
       <label class="field" id="gradeF"><span>Fuel</span><input id="fGrade" autocomplete="off" placeholder="Super E10"></label>
       <label class="field" id="stationF"><span>Station</span><input id="fStation" autocomplete="off"></label>
@@ -241,7 +267,8 @@
 <input type="file" id="pick" accept="image/*" multiple hidden>
 <input type="file" id="dashPick" accept="image/*" hidden>
 <input type="file" id="importPick" accept=".json,application/json" hidden>
+<input type="file" id="tripPick" accept=".zip,.csv,application/zip,text/csv,text/comma-separated-values" multiple hidden>
 
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

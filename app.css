@@ -237,3 +237,16 @@ input:focus,select:focus{border-color:#4a4a55;outline:none}
   .chart{height:140px}
   .mini b{font-size:30px}
 }
+
+/* trip log */
+.tstats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0 12px}
+.tstats div{display:flex;flex-direction:column}
+.tstats b{font:500 22px/1.15 "Barlow SC",sans-serif;font-variant-numeric:tabular-nums}
+.tstats span{font-size:11.5px;color:var(--mute);line-height:1.25}
+.evbar{height:8px;border-radius:8px;background:rgba(240,40,74,.55);overflow:hidden}
+.evbar i{display:block;height:100%;background:var(--blue);width:0;transition:width .6s ease}
+.alert{font-size:13.5px;border-radius:12px;padding:10px 12px;margin-top:8px;line-height:1.4}
+.alert.warn{background:#1d1408;border:1px solid #46330f;color:#f3dfb4}
+.alert.info{background:#0c1a20;border:1px solid #17384a;color:#bfe9fa}
+.odohint{color:var(--blue);font-size:12.5px;margin-top:-4px}
+@media (max-width:420px){.tstats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}}

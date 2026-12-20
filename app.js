@@ -27,9 +27,9 @@ const km = v => { if (v == null || v === '') return null; const n = parseInt(Str
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 
 /* ---------------- storage ---------------- */
-let S = {entries: [], car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
+let S = {entries: [], trips: [], tripImport: null, car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
 function load() {
-  try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : []}; } catch {}
+  try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : [], trips: Array.isArray(j.trips) ? j.trips : []}; } catch {}
 }
 function persist() {
   try { localStorage.setItem(LS, JSON.stringify(S)); return true; }
@@ -42,6 +42,161 @@ try { navigator.storage?.persist?.(); } catch {}
 /* ---------------- toast ---------------- */
 let toastT;
 function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 3200); }
+
+/* ---------------- trip log (myAudi) ----------------
+   A trip is [end "YYYY-MM-DDTHH:MM", km, minutes, litres, kWh]. Its end time + km identify it,
+   so importing overlapping exports never counts a journey twice. */
+const T_END = 0, T_KM = 1, T_MIN = 2, T_L = 3, T_KWH = 4;
+const tms = iso => Date.parse(iso + ':00');               // local time
+const entryTs = e => Date.parse(e.date + 'T' + (/^\d\d:\d\d$/.test(e.time || '') ? e.time : '12:00') + ':00');
+const DAY = 864e5;
+function tripSpan() { const t = S.trips; return t.length ? {first: tms(t[0][T_END]), last: tms(t[t.length - 1][T_END])} : null; }
+function tripSum(a, b, k = T_KM) { let s = 0; for (const t of S.trips) { const x = tms(t[T_END]); if (x > a && x <= b) s += t[k]; } return s; }
+const covered = (span, t) => span && t >= span.first - 3 * DAY && t <= span.last + DAY / 2;
+
+/* Fill in or refresh estimated odometer readings from the trip log.
+   Real readings (typed, scanned or read from the dash) are fixed points and are never changed. */
+function estimateOdos() {
+  const span = tripSpan(); if (!span) return 0;
+  const anchors = S.entries.filter(e => e.odo > 0 && e.odoSrc !== 'trip').map(e => ({e, t: entryTs(e)})).sort((a, b) => a.t - b.t);
+  let n = 0;
+  for (const e of S.entries) {
+    if (e.type !== 'petrol' || (e.odo > 0 && e.odoSrc !== 'trip')) continue;
+    const t = entryTs(e);
+    if (!covered(span, t)) continue;
+    let A = null, B = null;
+    for (const a of anchors) { if (a.t <= t) A = a; else if (!B) B = a; }
+    if (A && A.t < span.first - 12 * 36e5) A = null;        // fixed point from before the trip log began
+    if (B && B.t > span.last + 12 * 36e5) B = null;          // fixed point after the trip log ends
+    let est = null;
+    if (A && B) {
+      const logged = tripSum(A.t, B.t), real = B.e.odo - A.e.odo;
+      const f = logged > 0 && real > 0 ? real / logged : 1;
+      est = A.e.odo + tripSum(A.t, t) * (f > .7 && f < 1.6 ? f : 1);
+    } else if (A && t <= span.last + DAY / 2) est = A.e.odo + tripSum(A.t, t);
+    else if (B) est = B.e.odo - tripSum(t, B.t);
+    if (est != null && est > 0) { const r = Math.round(est); if (e.odo !== r || e.odoSrc !== 'trip') { e.odo = r; e.odoSrc = 'trip'; n++; } }
+  }
+  return n;
+}
+
+/* What the trip log says, plus checks against the receipts. */
+function tripStats() {
+  const span = tripSpan(); if (!span) return null;
+  let km = 0, l = 0, kwh = 0, evKm = 0;
+  for (const t of S.trips) { km += t[T_KM]; l += t[T_L]; kwh += t[T_KWH]; if (t[T_L] < .05) evKm += t[T_KM]; }
+  const alerts = [];
+  const petrol = S.entries.filter(e => e.type === 'petrol').map(e => ({e, t: entryTs(e)})).sort((a, b) => a.t - b.t);
+  const inLog = t => t >= span.first - 12 * 36e5 && t <= span.last + 12 * 36e5;
+  // Missing fill-ups: between two full tanks the car burned clearly more than was refilled.
+  let calR = 0, calC = 0, A = null;
+  for (const p of petrol) {
+    if (!p.e.full) continue;
+    if (A && !p.e.missed && inLog(A.t) && inLog(p.t)) {
+      const refilled = petrol.filter(x => x.t > A.t && x.t <= p.t).reduce((s, x) => s + (x.e.qty || 0), 0);
+      const car = tripSum(A.t, p.t, T_L);
+      if (car - refilled > Math.max(8, refilled * .25))
+        alerts.push({lvl: 'warn', text: `Probably a missing fill-up between ${dShort(A.e.date)} and ${dShort(p.e.date)}: the car burned about ${fmt(car, 0)} l, you logged ${fmt(refilled, 0)} l.`});
+      else if (car > 2) { calR += refilled; calC += car; }
+    }
+    A = p;
+  }
+  // Gaps in the trip log: km between two real readings that no logged journey accounts for.
+  const real = S.entries.filter(e => e.odo > 0 && e.odoSrc !== 'trip').map(e => ({e, t: entryTs(e)})).filter(x => inLog(x.t)).sort((a, b) => a.t - b.t);
+  for (let i = 1; i < real.length; i++) {
+    const a = real[i - 1], b = real[i], diff = (b.e.odo - a.e.odo) - tripSum(a.t, b.t);
+    if (diff > Math.max(25, (b.e.odo - a.e.odo) * .05))
+      alerts.push({lvl: 'info', text: `The trip log is missing about ${fmt(diff, 0)} km between ${dShort(a.e.date)} and ${dShort(b.e.date)}. Estimated km in that stretch are scaled to fit your readings.`});
+  }
+  // Charging: per fully covered month, battery energy used vs energy charged.
+  const months = [];
+  const d0 = new Date(span.first), d1 = new Date(span.last);
+  for (let y = d0.getFullYear(), m = d0.getMonth(); y < d1.getFullYear() || (y === d1.getFullYear() && m <= d1.getMonth()); m === 11 ? (y++, m = 0) : m++) {
+    const from = new Date(y, m, 1).getTime(), to = new Date(y, m + 1, 1).getTime();
+    if (from < span.first - DAY || to > span.last + DAY) continue;
+    const used = tripSum(from, to, T_KWH);
+    const key = y + '-' + pad(m + 1);
+    const charged = S.entries.filter(e => e.type === 'charge' && String(e.date).startsWith(key)).reduce((s, e) => s + (e.qty || 0), 0);
+    months.push({key, used, charged});
+    if (used - charged > 20)
+      alerts.push({lvl: 'info', text: `${MONTHS[m]} ${y}: the battery supplied about ${fmt(used, 0)} kWh but you logged ${fmt(charged, 0)} kWh of charging. A charge may be missing, or the engine charged the battery.`});
+  }
+  return {span, n: S.trips.length, km, l, kwh, evShare: km ? evKm / km : 0, evKm,
+    carL: km ? l / km * 100 : null, carK: km ? kwh / km * 100 : null,
+    calib: calC > 5 ? calR / calC : null, alerts, months};
+}
+
+/* ---- reading the myAudi export (zip or csv) ---- */
+async function unzipCsvs(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf), out = [];
+  let eo = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (v.getUint32(i, true) === 0x06054b50) { eo = i; break; }
+  if (eo < 0) throw new Error('not a zip file');
+  let p = v.getUint32(eo + 16, true); const count = v.getUint16(eo + 10, true);
+  for (let k = 0; k < count; k++) {
+    if (v.getUint32(p, true) !== 0x02014b50) break;
+    const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
+    const nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), lo = v.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl));
+    p += 46 + nl + xl + cl;
+    if (!/\.csv$/i.test(name)) continue;
+    const ds = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true);
+    const raw = u8.slice(ds, ds + csize);
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('this browser cannot open zip files, unzip it and pick the CSV');
+      data = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    } else continue;
+    out.push({name, text: new TextDecoder().decode(data)});
+  }
+  return out;
+}
+function splitCsvLine(line) {
+  const cells = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ';') { cells.push(cur); cur = ''; }
+    else cur += c;
+  }
+  cells.push(cur); return cells.map(x => x.trim());
+}
+const DT_RE = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4}),?\s+(\d{1,2}):(\d{2})/;
+function parseTripCsv(text) {
+  const rows = text.replace(/^\uFEFF/, '').split(/\r?\n/).map(splitCsvLine).filter(r => DT_RE.test(r[0] || '') && r.length >= 8);
+  if (!rows.length) return [];
+  // Number format: English (1,234.56) or German (1.234,56)? Decide from the litre and kWh totals.
+  let en = 0, de = 0;
+  for (const r of rows) for (const c of [r[6], r[7], r[4], r[5]]) { if (/^\d[\d,]*\.\d+$/.test(c)) en++; else if (/^\d[\d.]*,\d+$/.test(c)) de++; }
+  const n = c => { c = String(c || '').replace(/\s/g, ''); if (!c) return 0; c = de > en ? c.replace(/\./g, '').replace(',', '.') : c.replace(/,/g, ''); const x = parseFloat(c); return isFinite(x) ? x : 0; };
+  // Date order: day first unless a second part above 12 proves otherwise.
+  let monthFirst = false;
+  for (const r of rows) { const m = r[0].match(DT_RE); if (+m[2] > 12) monthFirst = true; if (+m[1] > 12) { monthFirst = false; break; } }
+  const out = [];
+  for (const r of rows) {
+    const m = r[0].match(DT_RE);
+    const d = monthFirst ? m[2] : m[1], mo = monthFirst ? m[1] : m[2];
+    const end = `${m[3]}-${pad(mo)}-${pad(d)}T${pad(m[4])}:${m[5]}`;
+    const dur = (r[2].match(/^(\d+):(\d{2})/) || []);
+    const t = [end, n(r[1]), dur.length ? +dur[1] * 60 + +dur[2] : 0, n(r[6]), n(r[7])];
+    if (t[T_KM] > 0 && t[T_KM] < 2000) out.push(t);       // skips the cumulative long-term line
+  }
+  return out;
+}
+function mergeTrips(list) {
+  const key = t => t[T_END] + '|' + Math.round(t[T_KM]);
+  const byEnd = new Map(S.trips.map(t => [t[T_END], t]));
+  let added = 0, replaced = 0;
+  for (const t of list) {
+    const old = byEnd.get(t[T_END]);
+    if (!old) added++; else if (key(old) !== key(t) || old[T_L] !== t[T_L]) replaced++;
+    byEnd.set(t[T_END], t);
+  }
+  S.trips = [...byEnd.values()].sort((a, b) => a[T_END].localeCompare(b[T_END]));
+  return {added, replaced};
+}
 
 /* ---------------- maths ---------------- */
 function calc(list) {
@@ -193,12 +348,28 @@ function render() {
   else lc.hidden = true;
 
   renderLog(sorted);
+  renderTrips();
+}
+function renderTrips() {
+  const st = tripStats(), card = $('tripCard');
+  card.hidden = !st; if (!st) return;
+  $('tripRange').textContent = new Date(st.span.first).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'}) + ' – ' + new Date(st.span.last).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'}) + ' · ' + st.n + ' trips';
+  $('tEv').textContent = fmt(st.evShare * 100, 0) + '%';
+  $('tCarL').textContent = fmt(st.carL, 1);
+  $('tCarK').textContent = fmt(st.carK, 1);
+  $('tKm').textContent = fmt(st.km, 0);
+  $('evBar').style.width = (st.evShare * 100).toFixed(1) + '%';
+  $('tripCalib').textContent = st.calib
+    ? `Your receipts show ${fmt(Math.abs(st.calib - 1) * 100, 0)}% ${st.calib >= 1 ? 'more' : 'less'} petrol than the car's trip computer reports. That's normal; the receipts are the true figure.`
+    : 'Electric-only share counts trips that used no petrol at all.';
+  const box = $('tripAlerts'); box.textContent = '';
+  for (const a of st.alerts) { const d = document.createElement('div'); d.className = 'alert ' + a.lvl; d.textContent = a.text; box.append(d); }
 }
 function rowInner(e, isLast) {
   const ch = e.type === 'charge', u = ch ? 'kWh' : 'l';
   const unit = e.unit ?? (e.qty ? e.total / e.qty : null);
   const title = ch ? fmt(e.qty, 1) + ' kWh' : fmt(e.qty, 2) + ' l' + (e.grade ? ' ' + e.grade : '');
-  const sub = [isLast ? 'Latest · ' + dShort(e.date) : dShort(e.date), e.odo ? fmt(e.odo, 0) + ' km' : 'no km', e.station].filter(Boolean).join(' · ');
+  const sub = [isLast ? 'Latest · ' + dShort(e.date) : dShort(e.date), e.odo ? (e.odoSrc === 'trip' ? '≈' : '') + fmt(e.odo, 0) + ' km' : 'no km', e.station].filter(Boolean).join(' · ');
   return `<span class="ei ${ch ? 'charge' : 'petrol'}">${ICON[ch ? 'charge' : 'petrol']}</span>
     <span class="et"><b>${esc(title)}${!ch && e.full === false ? '<span class="part">part</span>' : ''}${e.missed ? '<span class="part gap">gap before</span>' : ''}</b><span>${esc(sub)}</span></span>
     <span class="ea"><b>${esc(eur(e.total))}</b><span>${unit != null ? esc('€' + fmt(unit, 3) + '/' + u) : ''}</span></span>`;
@@ -257,7 +428,7 @@ $('chScan').addEventListener('click', () => {
 });
 
 /* ---------------- form ---------------- */
-let editing = null, fType = 'petrol';
+let editing = null, fType = 'petrol', odoWasTrip = null;
 function setType(t) {
   fType = t === 'charge' ? 'charge' : 'petrol';
   document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.type === fType));
@@ -272,7 +443,9 @@ document.querySelectorAll('#seg button').forEach(b => b.addEventListener('click'
 function openForm(e, note, lowConf) {
   editing = e && e.id && S.entries.some(x => x.id === e.id) ? e.id : null;
   $('fQty').value = e?.qty ?? ''; $('fTotal').value = e?.total ?? '';
-  $('fOdo').value = e?.odo ?? ''; $('fDate').value = e?.date || today();
+  $('fOdo').value = e?.odo ?? ''; $('fDate').value = e?.date || today(); $('fTime').value = e?.time || '';
+  odoWasTrip = e?.odoSrc === 'trip' ? e.odo : null;
+  $('odoHint').hidden = odoWasTrip == null;
   $('fUnit').value = e?.unit ?? ''; $('fGrade').value = e?.grade || '';
   $('fStation').value = e?.station || ''; $('fFull').checked = e?.full !== false;
   $('fNote').value = e?.note || ''; $('fMissed').checked = !!e?.missed;
@@ -323,13 +496,15 @@ $('form').addEventListener('submit', ev => {
   const unit = num($('fUnit').value);
   const old = editing ? S.entries.find(x => x.id === editing) : null;
   const doc = {
-    id: editing || uid(), type: fType, date: $('fDate').value, odo: km($('fOdo').value), qty, total,
+    id: editing || uid(), type: fType, date: $('fDate').value, time: /^\d\d:\d\d$/.test($('fTime').value) ? $('fTime').value : '', odo: km($('fOdo').value), qty, total,
     unit: unit ?? +(total / qty).toFixed(3), grade: fType === 'petrol' ? $('fGrade').value.trim() : '',
     station: $('fStation').value.trim(), full: fType === 'petrol' ? $('fFull').checked : false,
     note: $('fNote').value.trim(), missed: $('fMissed').checked,
     created: old?.created || new Date().toISOString(), updated: new Date().toISOString()
   };
-  const warns = checks(doc);
+  if (doc.odo && odoWasTrip != null && doc.odo === odoWasTrip) doc.odoSrc = 'trip';
+  const warnable = doc.odoSrc === 'trip' ? {...doc, odo: null} : doc;
+  const warns = checks(warnable);
   const sig = JSON.stringify([warns, doc.odo, doc.qty, doc.total, doc.date, doc.type]);
   if (warns.length && ackSig !== sig) {
     ackSig = sig;
@@ -341,13 +516,16 @@ $('form').addEventListener('submit', ev => {
   const prev = S.entries;
   S.entries = editing ? S.entries.map(x => x.id === editing ? doc : x) : [...S.entries, doc];
   if (!persist()) { S.entries = prev; return; }
+  const typedOdo = doc.odo;
+  if (estimateOdos()) persist();
   closeSheet(); render();
-  toast(doc.odo ? 'Saved' : 'Saved. Add the km next time so the averages can use it.');
+  const fresh = S.entries.find(x => x.id === doc.id);
+  toast(fresh?.odo ? (fresh.odoSrc === 'trip' && !typedOdo ? 'Saved. Km filled in from the trip log: ≈' + fmt(fresh.odo, 0) : 'Saved') : S.trips.length && doc.type === 'petrol' ? 'Saved. The km will be filled in at your next trip import.' : 'Saved. Add the km next time so the averages can use it.');
 });
 $('delBtn').addEventListener('click', () => {
   const b = $('delBtn');
   if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to delete'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Delete entry'; }, 4000); return; }
-  S.entries = S.entries.filter(x => x.id !== editing); persist(); closeSheet(); render(); toast('Deleted');
+  S.entries = S.entries.filter(x => x.id !== editing); estimateOdos(); persist(); closeSheet(); render(); toast('Deleted');
 });
 $('fTotal').addEventListener('blur', autoUnit); $('fQty').addEventListener('blur', autoUnit);
 function autoUnit() {
@@ -362,9 +540,9 @@ Rules:
 - quantity = litres of fuel, or kWh charged. total = euros paid for the fuel or charging only, gross incl. MwSt. If the receipt has other items (snacks, car wash), leave them out of total and mention them in notes.
 - unit_price = € per litre or € per kWh as printed.
 - odometer = total km from a dashboard photo only. Never use a trip counter or the range. null if there is no dashboard photo.
-- date as YYYY-MM-DD. Do not guess anything that is not visible: use null.
+- date as YYYY-MM-DD and time as HH:MM (24h) from the receipt. Do not guess anything that is not visible: use null.
 Reply with only this JSON object, nothing else:
-{"type":"petrol"|"charge"|"unknown","date":string|null,"station":string|null,"quantity":number|null,"unit_price":number|null,"total":number|null,"fuel_grade":string|null,"odometer":number|null,"confidence":"high"|"medium"|"low","notes":string|null}`;
+{"type":"petrol"|"charge"|"unknown","date":string|null,"time":string|null,"station":string|null,"quantity":number|null,"unit_price":number|null,"total":number|null,"fuel_grade":string|null,"odometer":number|null,"confidence":"high"|"medium"|"low","notes":string|null}`;
 const DASH = `This is a photo of a car dashboard. Read the TOTAL odometer in km (not a trip counter, not the range). Reply with only JSON: {"odometer":number|null}`;
 
 async function toJpegB64(file) {
@@ -424,6 +602,7 @@ $('pick').addEventListener('change', async ev => {
     const e = {
       type: r.type === 'charge' ? 'charge' : 'petrol',
       date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(),
+      time: /^\d{1,2}:\d{2}/.test(r.time || '') ? String(r.time).slice(0, 5).padStart(5, '0') : '',
       odo: km(r.odometer), qty: num(r.quantity), total: num(r.total), unit: num(r.unit_price),
       grade: r.fuel_grade || '', station: r.station || '', full: true
     };
@@ -431,7 +610,7 @@ $('pick').addEventListener('change', async ev => {
     if (e.total && e.qty == null && e.unit) e.qty = +(e.total / e.unit).toFixed(2);
     const bits = ['Read by Claude' + (r.confidence ? ', ' + r.confidence + ' confidence' : '') + '. Check the numbers.'];
     if (r.type === 'unknown') bits.push('Not sure if this is fuel or charging.');
-    if (!e.odo) bits.push('Add the km, or tap Read dash.');
+    if (!e.odo) bits.push(S.trips.length ? 'Add the km, tap Read dash, or leave it empty to fill it in from your next trip import.' : 'Add the km, or tap Read dash.');
     if (r.notes) bits.push(String(r.notes));
     const dup = findDuplicate(e);
     if (dup) bits.unshift(`Heads up: you already logged this on ${dShort(dup.date)}.`);
@@ -471,6 +650,11 @@ function fillSettings() {
     ? 'Last backup: ' + new Date(S.lastBackup).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'}) + '. Your log lives only on this phone.'
     : 'No backup yet. Your log lives only on this phone, so save one to Google Drive now and then.';
   $('backupMsg').textContent = '';
+  const sp = tripSpan();
+  $('tripInfo').textContent = sp
+    ? `${S.trips.length} trips from ${new Date(sp.first).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'})} to ${new Date(sp.last).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'})}.` + (S.tripImport ? ` Last import ${new Date(S.tripImport).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})}.` : '')
+    : 'No trips yet. Import the trip data export from the myAudi app.';
+  $('tripMsg').textContent = '';
 }
 $('toggleKey').addEventListener('click', () => { const i = $('apiKey'); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; $('toggleKey').textContent = show ? 'Hide' : 'Show'; });
 $('saveKey').addEventListener('click', () => {
@@ -489,6 +673,36 @@ $('testKey').addEventListener('click', async () => {
 $('model').addEventListener('change', () => { S.model = $('model').value; persist(); toast('Model saved'); });
 $('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim() || 'My car'; persist(); render(); });
 
+$('tripImportBtn').addEventListener('click', () => $('tripPick').click());
+$('tripPick').addEventListener('change', async ev => {
+  const files = [...(ev.target.files || [])]; ev.target.value = ''; if (!files.length) return;
+  const m = $('tripMsg'); m.textContent = 'Reading…'; m.className = 'msg';
+  try {
+    let csvs = [];
+    for (const f of files) {
+      const buf = await f.arrayBuffer(), head = new Uint8Array(buf, 0, 4);
+      if (head[0] === 0x50 && head[1] === 0x4b) csvs.push(...await unzipCsvs(buf));
+      else csvs.push({name: f.name, text: new TextDecoder().decode(buf)});
+    }
+    const shortTerm = csvs.filter(c => !/long/i.test(c.name) && !/langzeit/i.test(c.name));
+    const trips = (shortTerm.length ? shortTerm : csvs).flatMap(c => parseTripCsv(c.text));
+    if (!trips.length) throw new Error('no journeys found. Is this the myAudi trip data export?');
+    const before = JSON.stringify(S.trips);
+    const r = mergeTrips(trips);
+    S.tripImport = new Date().toISOString();
+    const est = estimateOdos();
+    if (!persist()) { S.trips = JSON.parse(before); return; }
+    render(); fillSettings();
+    m.textContent = `Imported ${trips.length} trips: ${r.added} new, ${trips.length - r.added - r.replaced} already known` + (r.replaced ? `, ${r.replaced} updated` : '') + '.' + (est ? ` Filled in or updated the km on ${est} fill-up${est === 1 ? '' : 's'}.` : '');
+    m.className = 'msg ok';
+  } catch (e) { m.textContent = 'Could not import: ' + (e.message || e); m.className = 'msg err'; }
+});
+$('tripWipe').addEventListener('click', () => {
+  const b = $('tripWipe');
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to delete trips'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Delete trip log'; }, 4000); return; }
+  S.trips = []; S.tripImport = null; persist(); render(); fillSettings(); b.textContent = 'Delete trip log'; delete b.dataset.sure; toast('Trip log deleted. Estimated km stay as they are.');
+});
+
 function stamp() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 async function deliver(name, text, mime) {
   const file = new File([text], name, {type: mime});
@@ -499,7 +713,7 @@ async function deliver(name, text, mime) {
   return 'downloaded';
 }
 async function backup() {
-  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, entries: S.entries}, null, 1);
+  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, entries: S.entries, trips: S.trips}, null, 1);
   const r = await deliver('fuel-log-backup-' + stamp() + '.json', data, 'application/json');
   if (r === 'cancelled') return;
   S.lastBackup = new Date().toISOString(); persist(); render(); if (view === 'settings') fillSettings();
@@ -518,19 +732,21 @@ $('importPick').addEventListener('change', async ev => {
     if (!Array.isArray(list)) throw new Error('not a Fuel Log backup');
     const clean = list.filter(e => e && (e.type === 'petrol' || e.type === 'charge') && num(e.qty) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
       .map(e => ({id: String(e.id || uid()), type: e.type, date: e.date, odo: km(e.odo), qty: num(e.qty), total: num(e.total) ?? 0, unit: num(e.unit),
-        grade: String(e.grade || ''), station: String(e.station || ''), full: e.type === 'petrol' ? e.full !== false : false, note: String(e.note || ''), missed: !!e.missed, created: e.created || new Date().toISOString()}));
+        grade: String(e.grade || ''), station: String(e.station || ''), full: e.type === 'petrol' ? e.full !== false : false, note: String(e.note || ''), missed: !!e.missed, time: /^\d\d:\d\d$/.test(e.time || '') ? e.time : '', odoSrc: e.odoSrc === 'trip' ? 'trip' : '', created: e.created || new Date().toISOString()}));
     const byId = new Map(S.entries.map(e => [e.id, e])); let added = 0;
     for (const e of clean) { if (!byId.has(e.id)) added++; byId.set(e.id, e); }
     S.entries = [...byId.values()]; if (j.car && !S.entries.length) S.car = j.car;
-    persist(); render();
-    m.textContent = 'Restored ' + clean.length + ' entries (' + added + ' new).'; m.className = 'msg ok';
+    let tr = null;
+    if (Array.isArray(j.trips)) tr = mergeTrips(j.trips.filter(t => Array.isArray(t) && t.length >= 5 && typeof t[0] === 'string'));
+    estimateOdos(); persist(); render();
+    m.textContent = 'Restored ' + clean.length + ' entries (' + added + ' new)' + (tr ? ' and ' + j.trips.length + ' trips (' + tr.added + ' new)' : '') + '.'; m.className = 'msg ok';
   } catch (e) { m.textContent = 'Could not read that file: ' + (e.message || e); m.className = 'msg err'; }
 });
 $('exportCsv').addEventListener('click', async () => {
-  const h = ['date', 'type', 'odometer_km', 'quantity', 'unit', 'total_eur', 'unit_price_eur', 'full_tank', 'missed_entry_before', 'fuel', 'station', 'note'];
+  const h = ['date', 'time', 'type', 'odometer_km', 'odometer_estimated', 'quantity', 'unit', 'total_eur', 'unit_price_eur', 'full_tank', 'missed_entry_before', 'fuel', 'station', 'note'];
   const q = v => { v = v == null ? '' : String(v); return /[",\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const rows = [...S.entries].sort((a, b) => String(a.date).localeCompare(b.date))
-    .map(e => [e.date, e.type, e.odo ?? '', e.qty, e.type === 'charge' ? 'kWh' : 'l', e.total, e.unit ?? '', e.type === 'petrol' ? (e.full ? 'yes' : 'no') : '', e.missed ? 'yes' : '', e.grade, e.station, e.note].map(q).join(','));
+    .map(e => [e.date, e.time || '', e.type, e.odo ?? '', e.odoSrc === 'trip' ? 'yes' : '', e.qty, e.type === 'charge' ? 'kWh' : 'l', e.total, e.unit ?? '', e.type === 'petrol' ? (e.full ? 'yes' : 'no') : '', e.missed ? 'yes' : '', e.grade, e.station, e.note].map(q).join(','));
   await deliver('fuel-log-' + stamp() + '.csv', [h.join(','), ...rows].join('\n'), 'text/csv');
 });
 $('wipe').addEventListener('click', () => {
@@ -560,7 +776,7 @@ $('installBtn').addEventListener('click', async () => {
 $('installX').addEventListener('click', () => { try { localStorage.setItem('fuellog.hideInstall', '1'); } catch {} $('installBanner').hidden = true; });
 
 /* ---------------- start ---------------- */
-load(); render(); showInstall();
+load(); if (estimateOdos()) persist(); render(); showInstall();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
