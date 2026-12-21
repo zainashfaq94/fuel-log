@@ -1048,9 +1048,49 @@ $('installBtn').addEventListener('click', async () => {
 });
 $('installX').addEventListener('click', () => { try { localStorage.setItem('fuellog.hideInstall', '1'); } catch {} $('installBanner').hidden = true; });
 
+/* ---------------- updates ----------------
+   The installed app can keep running an old copy for a long time. On opening (and whenever it
+   comes back to the screen) it asks the server which version is live, and offers to switch. */
+const VERSION = 11;
+async function liveVersion() {
+  const r = await fetch('sw.js?check=' + Date.now(), {cache: 'no-store'});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const m = (await r.text()).match(/fuellog-v(\d+)/);
+  return m ? +m[1] : null;
+}
+async function applyUpdate() {
+  $('updBanner').hidden = true; toast('Updating…');
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.update().catch(() => {});
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+  } catch {}
+  location.reload();
+}
+let lastCheck = 0;
+async function checkUpdate(manual) {
+  if (!navigator.onLine || location.protocol === 'file:') { if (manual) setUpdMsg('No signal. Try again when you\'re online.', 'err'); return; }
+  if (!manual && Date.now() - lastCheck < 6e5) return;   // at most every 10 minutes on its own
+  lastCheck = Date.now();
+  try {
+    const v = await liveVersion();
+    if (v && v > VERSION) {
+      $('updText').textContent = `Version ${v} is ready (you have ${VERSION})`;
+      $('updBanner').hidden = false;
+      if (manual) { setUpdMsg(`Version ${v} is available. Updating…`, 'ok'); applyUpdate(); }
+    } else if (manual) setUpdMsg(`You're on the latest version (${VERSION}).`, 'ok');
+  } catch (e) { if (manual) setUpdMsg('Could not check: ' + (e.message || e), 'err'); }
+}
+function setUpdMsg(t, cls) { const m = $('updMsg'); m.textContent = t; m.className = 'msg ' + cls; }
+$('updBtn').addEventListener('click', applyUpdate);
+$('checkUpd').addEventListener('click', () => checkUpdate(true));
+$('appVersion').textContent = 'Version ' + VERSION;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(false); });
+
 /* ---------------- start ---------------- */
 load(); if (estimateOdos()) persist(); render(); showInstall();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).catch(() => {}));
 }
+setTimeout(() => checkUpdate(false), 1500);
 })();
