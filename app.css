@@ -265,3 +265,29 @@ input:focus,select:focus{border-color:#4a4a55;outline:none}
 .pnav button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .pnav button:disabled{opacity:.2}
 .pnav.static button{visibility:hidden}
+
+/* saved charging prices */
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:38px;padding:0 14px;border-radius:19px;background:var(--s2);border:1px solid var(--line);font-weight:600;font-size:14px;color:var(--ink);display:inline-flex;align-items:center;gap:6px}
+.chip small{color:var(--mute);font-weight:500}
+.chip.on{background:#0c2a36;border-color:var(--blue)}
+.chip.on small{color:#bfe9fa}
+.linkbtn{background:none;border:0;color:var(--blue);font-weight:600;font-size:14px;text-align:left;padding:2px 0 12px;justify-self:start}
+.trow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.trow span{display:flex;flex-direction:column}
+.trow small{color:var(--mute);font-size:13px}
+.trow .icon-btn{width:36px;height:36px}
+.tadd{display:grid;grid-template-columns:1.6fr 1fr;gap:10px;margin-top:12px}
+/* batch review */
+.blist{border-top:1px solid var(--line);margin-bottom:10px}
+.brow{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:12px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+.brow input{width:22px;height:22px;accent-color:var(--blue)}
+.brow span{display:flex;flex-direction:column}
+.brow small{color:var(--mute);font-size:13px}
+.brow .bnum{text-align:right;font-variant-numeric:tabular-nums}
+.brow.off{opacity:.45}
+.tag{font-style:normal;color:#f3dfb4}
+#batchSave:disabled{opacity:.4}
+.brow input[type=checkbox]{appearance:none;-webkit-appearance:none;width:24px;height:24px;min-height:0;padding:0;margin:0;border-radius:7px;border:2px solid var(--dim);background:transparent;display:grid;place-items:center;flex:none}
+.brow input[type=checkbox]:checked{background:var(--blue);border-color:var(--blue)}
+.brow input[type=checkbox]:checked::after{content:'';width:6px;height:11px;border:solid #04202c;border-width:0 2.5px 2.5px 0;transform:translateY(-1px) rotate(45deg)}

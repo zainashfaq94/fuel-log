@@ -13,7 +13,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="barlow-semi-condensed-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=8">
+<link rel="stylesheet" href="app.css?v=9">
 </head>
 <body>
 
@@ -163,6 +163,18 @@
     </div>
 
     <div class="card set">
+      <h3>Charging prices</h3>
+      <p class="muted">For chargers whose app shows kWh but no price, like Waybler's history. Scans from these chargers get the cost filled in.</p>
+      <div id="tariffList"></div>
+      <div class="tadd">
+        <label class="field"><span>Charger</span><input id="tName" autocomplete="off" placeholder="Waybler Backfabrik"></label>
+        <label class="field"><span>€ per kWh</span><input id="tPrice" inputmode="decimal" autocomplete="off" placeholder="0,315"></label>
+      </div>
+      <button class="ghost" id="tariffAdd" type="button">Add price</button>
+      <p class="msg" id="tariffMsg"></p>
+    </div>
+
+    <div class="card set">
       <h3>Car</h3>
       <label class="field"><span>Name shown at the top</span><input id="carInput" autocomplete="off"></label>
     </div>
@@ -209,7 +221,7 @@
   <div class="grab"></div>
   <button class="choice" id="chScan" type="button">
     <span class="ci red"><svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5Z"/><circle cx="12" cy="12.5" r="3.4"/></svg></span>
-    <span class="ct"><b>Scan receipt</b><small>Pick the receipt, and the dash too if you want the km read</small></span>
+    <span class="ct"><b>Scan receipt or screenshot</b><small>Receipts, charging-app screens, and the dash if you want the km read</small></span>
   </button>
   <button class="choice" id="chManual" type="button">
     <span class="ci"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg></span>
@@ -251,6 +263,8 @@
       <label class="field"><span id="unitLab">€ per litre</span><input id="fUnit" inputmode="decimal" autocomplete="off" placeholder="auto"></label>
       <label class="field" id="gradeF"><span>Fuel</span><input id="fGrade" autocomplete="off" placeholder="Super E10"></label>
       <label class="field" id="stationF"><span>Station</span><input id="fStation" autocomplete="off"></label>
+      <div class="field span2" id="tariffF" hidden><span>Saved prices</span><div class="chips" id="fTariffs"></div></div>
+      <button type="button" class="linkbtn span2" id="rememberPrice" hidden></button>
       <label class="switch span2" id="fullF">
         <input type="checkbox" id="fFull" checked>
         <span class="knob"></span>
@@ -267,6 +281,25 @@
     <button class="btn block" type="submit" id="saveBtn">Save</button>
     <button class="ghost block danger" type="button" id="delBtn" hidden>Delete entry</button>
   </form>
+</div>
+
+<!-- Several entries from one screenshot -->
+<div class="sheet tall" id="batchSheet" role="dialog" aria-modal="true" aria-labelledby="batchTitle" hidden>
+  <div class="grab"></div>
+  <div class="sheet-h">
+    <h3 id="batchTitle">Entries found</h3>
+    <button class="icon-btn" id="batchClose" type="button" aria-label="Close">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="ai-note" id="batchNote"></div>
+  <div id="bPriceBox" hidden>
+    <div class="field"><span>No price on the screen. Price to use:</span><div class="chips" id="bTariffs"></div></div>
+    <label class="field"><span>€ per kWh</span><input id="bUnit" inputmode="decimal" autocomplete="off" placeholder="e.g. 0,315"></label>
+  </div>
+  <div class="blist" id="bList"></div>
+  <p class="msg" id="batchMsg"></p>
+  <button class="btn block" id="batchSave" type="button">Save</button>
 </div>
 
 <!-- Reading overlay -->
@@ -286,6 +319,6 @@
 <input type="file" id="importPick" accept=".json,application/json" hidden>
 <input type="file" id="tripPick" accept=".zip,.csv,application/zip,text/csv,text/comma-separated-values" multiple hidden>
 
-<script src="app.js?v=8"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

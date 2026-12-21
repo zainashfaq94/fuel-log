@@ -27,9 +27,9 @@ const km = v => { if (v == null || v === '') return null; const n = parseInt(Str
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 
 /* ---------------- storage ---------------- */
-let S = {entries: [], trips: [], tripImport: null, car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
+let S = {entries: [], trips: [], tariffs: [], tripImport: null, car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
 function load() {
-  try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : [], trips: Array.isArray(j.trips) ? j.trips : []}; } catch {}
+  try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : [], trips: Array.isArray(j.trips) ? j.trips : [], tariffs: Array.isArray(j.tariffs) ? j.tariffs : []}; } catch {}
 }
 function persist() {
   try { localStorage.setItem(LS, JSON.stringify(S)); return true; }
@@ -523,7 +523,7 @@ $('chScan').addEventListener('click', () => {
 });
 
 /* ---------------- form ---------------- */
-let editing = null, fType = 'petrol', odoWasTrip = null;
+let editing = null, fType = 'petrol', odoWasTrip = null, autoPrice = false;
 function setType(t) {
   fType = t === 'charge' ? 'charge' : 'petrol';
   document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.type === fType));
@@ -533,9 +533,10 @@ function setType(t) {
   $('gradeF').hidden = ch; $('fullF').hidden = ch;
   $('stationF').classList.toggle('span2', ch);
   $('formTitle').textContent = (editing ? 'Edit ' : 'New ') + (ch ? 'charge' : 'fill-up');
+  renderFormTariffs();
 }
 document.querySelectorAll('#seg button').forEach(b => b.addEventListener('click', () => setType(b.dataset.type)));
-function openForm(e, note, lowConf) {
+function openForm(e, note, lowConf, fromTariff) {
   editing = e && e.id && S.entries.some(x => x.id === e.id) ? e.id : null;
   $('fQty').value = e?.qty ?? ''; $('fTotal').value = e?.total ?? '';
   $('fOdo').value = e?.odo ?? ''; $('fDate').value = e?.date || today(); $('fTime').value = e?.time || '';
@@ -548,10 +549,45 @@ function openForm(e, note, lowConf) {
   resetAck();
   const n = $('aiNote'); n.hidden = !note; n.textContent = note || ''; n.classList.toggle('low', !!lowConf);
   $('delBtn').hidden = !editing; $('delBtn').textContent = 'Delete entry'; delete $('delBtn').dataset.sure;
+  autoPrice = !!(fromTariff && e?.unit);
   setType(e?.type || 'petrol');
   showSheet('formSheet');
 }
 function formMsg(t, cls = 'err') { const m = $('formMsg'); m.textContent = t; m.className = 'msg ' + cls; }
+
+// Saved charging prices in the form: tap one to fill in the charger, price and total.
+function tariffChips(box, active, onPick) {
+  box.innerHTML = S.tariffs.map(t => `<button type="button" class="chip${active && active.id === t.id ? ' on' : ''}" data-t="${esc(t.id)}">${esc(t.name)}<small>€${fmt(t.price, 3)}</small></button>`).join('');
+  box.querySelectorAll('button').forEach(b => b.addEventListener('click', () => onPick(S.tariffs.find(t => t.id === b.dataset.t))));
+}
+function renderFormTariffs() {
+  const ch = fType === 'charge';
+  const st = $('fStation').value.trim(), unit = num($('fUnit').value);
+  const active = S.tariffs.find(t => t.name === st && Math.abs(t.price - (unit ?? -1)) < 1e-6) || null;
+  $('tariffF').hidden = !ch || !S.tariffs.length;
+  if (ch && S.tariffs.length) tariffChips($('fTariffs'), active, t => {
+    $('fStation').value = t.name; $('fUnit').value = t.price;
+    const q = num($('fQty').value); if (q) $('fTotal').value = round2(q * t.price);
+    autoPrice = true; resetAck(); $('formMsg').textContent = ''; renderFormTariffs();
+  });
+  // Offer to remember a price typed for a charger that has none saved yet.
+  const q = num($('fQty').value), tot = num($('fTotal').value);
+  const price = unit ?? (q && tot ? +(tot / q).toFixed(3) : null);
+  const known = S.tariffs.find(t => t.name.toLowerCase() === st.toLowerCase());
+  const offer = ch && st && price > 0 && (!known || Math.abs(known.price - price) > 1e-6);
+  $('rememberPrice').hidden = !offer;
+  if (offer) { $('rememberPrice').textContent = (known ? 'Update' : 'Remember') + ` €${fmt(price, 3)}/kWh for ${st}`; $('rememberPrice').dataset.price = price; }
+}
+$('rememberPrice').addEventListener('click', () => {
+  const st = $('fStation').value.trim(), p = +$('rememberPrice').dataset.price;
+  if (saveTariff(st, p)) { renderFormTariffs(); toast(`Saved: €${fmt(p, 3)}/kWh at ${st}`); }
+});
+['fStation', 'fUnit', 'fTotal'].forEach(id => $(id).addEventListener('input', () => { if (id === 'fTotal') autoPrice = false; renderFormTariffs(); }));
+$('fQty').addEventListener('input', () => {
+  const q = num($('fQty').value), u = num($('fUnit').value);
+  if (autoPrice && fType === 'charge' && q && u) $('fTotal').value = round2(q * u);
+  renderFormTariffs();
+});
 
 /* ---- data checks: odometer order, big jumps, duplicates ---- */
 const JUMP_KM = 3000;
@@ -615,7 +651,7 @@ $('form').addEventListener('submit', ev => {
   if (estimateOdos()) persist();
   closeSheet(); render();
   const fresh = S.entries.find(x => x.id === doc.id);
-  toast(fresh?.odo ? (fresh.odoSrc === 'trip' && !typedOdo ? 'Saved. Km filled in from the trip log: ≈' + fmt(fresh.odo, 0) : 'Saved') : S.trips.length && doc.type === 'petrol' ? 'Saved. The km will be filled in at your next trip import.' : 'Saved. Add the km next time so the averages can use it.');
+  toast(doc.type === 'charge' && !fresh?.odo ? 'Saved' : fresh?.odo ? (fresh.odoSrc === 'trip' && !typedOdo ? 'Saved. Km filled in from the trip log: ≈' + fmt(fresh.odo, 0) : 'Saved') : S.trips.length && doc.type === 'petrol' ? 'Saved. The km will be filled in at your next trip import.' : 'Saved. Add the km next time so the averages can use it.');
 });
 $('delBtn').addEventListener('click', () => {
   const b = $('delBtn');
@@ -628,16 +664,45 @@ function autoUnit() {
   if (q && t != null && !$('fUnit').value) $('fUnit').placeholder = (t / q).toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + ' (auto)';
 }
 
+/* ---------------- charging prices ----------------
+   Some charging apps (Waybler's history, for one) show kWh but no price. A saved price per
+   charger fills in the cost for those. */
+const words = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(w => w.length > 1);
+const lastUsed = name => S.entries.filter(e => e.type === 'charge' && e.station === name).reduce((m, e) => e.date > m ? e.date : m, '');
+function matchTariff(station) {
+  if (!S.tariffs.length) return null;
+  const st = words(station); if (!st.length) return null;
+  const exact = S.tariffs.find(t => t.name.toLowerCase() === String(station).trim().toLowerCase()); if (exact) return exact;
+  const scored = S.tariffs.map(t => { const tw = words(t.name); const shared = tw.filter(w => st.includes(w)).length;
+    return {t, shared, ok: shared && (shared === st.length || shared === tw.length)}; }).filter(x => x.ok);
+  if (!scored.length) return null;
+  const best = Math.max(...scored.map(x => x.shared));
+  // Several fit equally (e.g. the screen only shows the app name): take the one used most recently.
+  return scored.filter(x => x.shared === best).sort((a, b) => lastUsed(b.t.name).localeCompare(lastUsed(a.t.name)))[0].t;
+}
+const round2 = v => Math.round(v * 100) / 100;
+function saveTariff(name, price) {
+  name = String(name || '').trim(); if (!name || !(price > 0)) return false;
+  const i = S.tariffs.findIndex(t => t.name.toLowerCase() === name.toLowerCase());
+  const t = {id: i >= 0 ? S.tariffs[i].id : uid(), name, price: +price};
+  if (i >= 0) S.tariffs[i] = t; else S.tariffs.push(t);
+  return persist();
+}
+
 /* ---------------- Claude ---------------- */
-const RECEIPT = `You read photos of a car owner's fuel and charging records from Germany. The images can include: a petrol station receipt (Tankquittung / Kassenbon), a charging receipt or charging-app screenshot (EnBW, Plugsurfing, a city or workplace charger, etc.), and/or a photo of the car's dashboard showing the total odometer (Kilometerstand).
+const receiptPrompt = () => `You read photos and screenshots of a car owner's fuel and charging records from Germany. The images can include: a petrol station receipt (Tankquittung / Kassenbon), a charging receipt or charging-app screenshot (EnBW, Waybler, Plugsurfing, a city or workplace charger, etc.), and/or a photo of the car's dashboard showing the total odometer (Kilometerstand).
 Rules:
+- Return one item per fill-up or charging session. A charging app's history or session list can show several: return one item per listed session, or per listed day if the list is by day (use the day's total kWh and mention the session count in notes). Leave out month or period totals, chart values and rows with 0 kWh.
+- A receipt plus a dashboard photo is one item: put the odometer on that item.
 - German numbers use a comma as the decimal separator (1,849 = 1.849). Return plain JSON numbers with a dot.
 - quantity = litres of fuel, or kWh charged. total = euros paid for the fuel or charging only, gross incl. MwSt. If the receipt has other items (snacks, car wash), leave them out of total and mention them in notes.
-- unit_price = € per litre or € per kWh as printed.
+- unit_price = € per litre or € per kWh as printed. If no price or cost is shown (many charging apps' histories), use null for both. Never work out a price yourself.
+- station = the charger or station name and location as shown, with the operator or app name in front if visible (e.g. "Waybler Backfabrik", "EnBW Schillingstr. 29").${S.tariffs.length ? `
+- The owner has saved prices for these chargers: ${S.tariffs.map(t => JSON.stringify(t.name)).join(', ')}. If the image clearly belongs to one of them, use that exact name as station. If you can only tell the app or operator (e.g. just "Waybler"), return only that.` : ''}
 - odometer = total km from a dashboard photo only. Never use a trip counter or the range. null if there is no dashboard photo.
-- date as YYYY-MM-DD and time as HH:MM (24h) from the receipt. Do not guess anything that is not visible: use null.
+- date as YYYY-MM-DD and time as HH:MM (24h) from the image. Do not guess anything that is not visible: use null.
 Reply with only this JSON object, nothing else:
-{"type":"petrol"|"charge"|"unknown","date":string|null,"time":string|null,"station":string|null,"quantity":number|null,"unit_price":number|null,"total":number|null,"fuel_grade":string|null,"odometer":number|null,"confidence":"high"|"medium"|"low","notes":string|null}`;
+{"items":[{"type":"petrol"|"charge"|"unknown","date":string|null,"time":string|null,"station":string|null,"quantity":number|null,"unit_price":number|null,"total":number|null,"fuel_grade":string|null,"odometer":number|null,"notes":string|null}],"confidence":"high"|"medium"|"low","notes":string|null}`;
 const DASH = `This is a photo of a car dashboard. Read the TOTAL odometer in km (not a trip counter, not the range). Reply with only JSON: {"odometer":number|null}`;
 
 async function toJpegB64(file) {
@@ -684,6 +749,24 @@ function claudeError(e) {
   return 'Reading failed' + (e?.message ? ': ' + e.message : '') + '. Enter it by hand.';
 }
 
+function toEntry(it) {
+  const e = {
+    type: it.type === 'charge' ? 'charge' : 'petrol',
+    date: /^\d{4}-\d{2}-\d{2}$/.test(it.date || '') ? it.date : today(),
+    time: /^\d{1,2}:\d{2}/.test(it.time || '') ? String(it.time).slice(0, 5).padStart(5, '0') : '',
+    odo: km(it.odometer), qty: num(it.quantity), total: num(it.total), unit: num(it.unit_price),
+    grade: it.fuel_grade || '', station: String(it.station || '').trim(), full: true
+  };
+  if (e.qty && e.total == null && e.unit) e.total = round2(e.qty * e.unit);
+  if (e.total && e.qty == null && e.unit) e.qty = +(e.total / e.unit).toFixed(2);
+  const priced = e.total != null;
+  if (e.type === 'charge' && !priced) {
+    const t = matchTariff(e.station);
+    if (t) { e.station = t.name; e.unit = t.price; if (e.qty) e.total = round2(e.qty * t.price); e.tariff = true; }
+  }
+  return {e, it, priced};
+}
+
 let readAbort = null;
 $('pick').addEventListener('change', async ev => {
   const files = [...(ev.target.files || [])].slice(0, 3); ev.target.value = '';
@@ -693,28 +776,84 @@ $('pick').addEventListener('change', async ev => {
   $('reading').hidden = false; readAbort = new AbortController();
   try {
     const imgs = await Promise.all(files.map(toJpegB64));
-    const r = parseJSON(await askClaude(RECEIPT, imgs, readAbort.signal));
-    const e = {
-      type: r.type === 'charge' ? 'charge' : 'petrol',
-      date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : today(),
-      time: /^\d{1,2}:\d{2}/.test(r.time || '') ? String(r.time).slice(0, 5).padStart(5, '0') : '',
-      odo: km(r.odometer), qty: num(r.quantity), total: num(r.total), unit: num(r.unit_price),
-      grade: r.fuel_grade || '', station: r.station || '', full: true
-    };
-    if (e.qty && e.total == null && e.unit) e.total = +(e.qty * e.unit).toFixed(2);
-    if (e.total && e.qty == null && e.unit) e.qty = +(e.total / e.unit).toFixed(2);
+    const r = parseJSON(await askClaude(receiptPrompt(), imgs, readAbort.signal, 2500));
+    const raw = Array.isArray(r.items) ? r.items : [r];
+    const items = raw.map(toEntry).filter(x => x.e.qty > 0 || raw.length === 1);
+    $('reading').hidden = true;
+    if (!items.length) { toast('No fill-ups or charges found in that image.'); return; }
+    if (items.length > 1) { openBatch(items, r); return; }
+    const {e, it, priced} = items[0];
     const bits = ['Read by Claude' + (r.confidence ? ', ' + r.confidence + ' confidence' : '') + '. Check the numbers.'];
-    if (r.type === 'unknown') bits.push('Not sure if this is fuel or charging.');
-    if (!e.odo) bits.push(S.trips.length ? 'Add the km, tap Read dash, or leave it empty to fill it in from your next trip import.' : 'Add the km, or tap Read dash.');
-    if (r.notes) bits.push(String(r.notes));
+    if (it.type === 'unknown') bits.push('Not sure if this is fuel or charging.');
+    if (e.type === 'charge' && !priced) bits.push(e.tariff ? `No price on the screen, so the cost uses your saved price for ${e.station} (€${fmt(e.unit, 3)}/kWh).` : 'No price on the screen. Enter the total, or pick a saved price below.');
+    if (!e.odo && e.type === 'petrol') bits.push(S.trips.length ? 'Add the km, tap Read dash, or leave it empty to fill it in from your next trip import.' : 'Add the km, or tap Read dash.');
+    for (const n of [it.notes, r.notes]) if (n) bits.push(String(n));
+    delete e.tariff;
     const dup = findDuplicate(e);
     if (dup) bits.unshift(`Heads up: you already logged this on ${dShort(dup.date)}.`);
-    $('reading').hidden = true;
-    openForm(e, bits.join(' '), r.confidence === 'low' || !!dup);
+    openForm(e, bits.join(' '), r.confidence === 'low' || !!dup, !priced);
   } catch (err) {
     $('reading').hidden = true;
     const m = claudeError(err); if (m) toast(m);
   } finally { readAbort = null; }
+});
+/* ---- several entries from one screenshot ---- */
+let batch = null, bTariff = null;
+const sameDayDup = e => S.entries.find(x => x.type === e.type && x.date === e.date && Math.abs((x.qty || 0) - (e.qty || 0)) <= .051) || null;
+function openBatch(items, r) {
+  batch = items.map(({e, priced}) => { delete e.tariff; const dup = sameDayDup(e); return {e, priced, on: !dup && e.qty > 0, dup}; });
+  const unpriced = batch.filter(b => !b.priced);
+  bTariff = unpriced.length ? matchTariff(unpriced[0].e.station) : null;
+  $('bUnit').value = bTariff ? bTariff.price : '';
+  $('batchTitle').textContent = `${batch.length} ${batch.every(b => b.e.type === 'charge') ? 'charges' : 'entries'} found`;
+  const dups = batch.filter(b => b.dup).length;
+  $('batchNote').textContent = 'Read by Claude' + (r.confidence ? ', ' + r.confidence + ' confidence' : '') + '. Check the numbers, untick anything you don\'t want.'
+    + (dups ? ` ${dups} ${dups === 1 ? 'is' : 'are'} already in your log and unticked.` : '') + (r.notes ? ' ' + r.notes : '');
+  $('batchNote').classList.toggle('low', r.confidence === 'low');
+  $('batchMsg').textContent = '';
+  renderBatch(); showSheet('batchSheet');
+}
+function batchRows() {
+  const u = num($('bUnit').value);
+  return batch.map(b => {
+    const e = {...b.e};
+    if (!b.priced) { if (u > 0 && e.qty) { e.unit = u; e.total = round2(e.qty * u); } else { e.unit = null; e.total = null; }
+      if (bTariff && u === bTariff.price) e.station = bTariff.name; }
+    return {...b, e};
+  });
+}
+function renderBatch() {
+  const unpriced = batch.some(b => !b.priced);
+  $('bPriceBox').hidden = !unpriced;
+  if (unpriced) {
+    tariffChips($('bTariffs'), bTariff && num($('bUnit').value) === bTariff.price ? bTariff : null, t => { bTariff = t; $('bUnit').value = t.price; renderBatch(); });
+    $('bTariffs').hidden = !S.tariffs.length;
+  }
+  const rows = batchRows();
+  $('bList').innerHTML = rows.map((b, i) => `<label class="brow${b.on ? '' : ' off'}">
+    <input type="checkbox" data-i="${i}"${b.on ? ' checked' : ''}>
+    <span class="bmain"><b>${dShort(b.e.date)}${b.e.time ? ' · ' + b.e.time : ''}</b><small>${esc(b.e.station || (b.e.type === 'charge' ? 'Charging' : 'Petrol'))}${b.dup ? ' · <i class="tag">already logged</i>' : ''}</small></span>
+    <span class="bnum"><b>${b.e.type === 'charge' ? fmt(b.e.qty, 1) + ' kWh' : fmt(b.e.qty, 2) + ' l'}</b><small>${b.e.total != null ? eur(b.e.total) : 'no price'}</small></span>
+  </label>`).join('');
+  $('bList').querySelectorAll('input').forEach(c => c.addEventListener('change', () => { batch[+c.dataset.i].on = c.checked; renderBatch(); }));
+  const n = rows.filter(b => b.on).length;
+  $('batchSave').textContent = n ? `Save ${n} ${n === 1 ? 'entry' : 'entries'}` : 'Nothing selected';
+  $('batchSave').disabled = !n;
+}
+$('bUnit').addEventListener('input', () => { renderBatch(); $('batchMsg').textContent = ''; });
+$('batchClose').addEventListener('click', closeSheet);
+$('batchSave').addEventListener('click', () => {
+  const rows = batchRows().filter(b => b.on);
+  if (rows.some(b => b.e.total == null)) { $('batchMsg').textContent = 'Some entries have no price. Pick a saved price or type the € per kWh.'; $('batchMsg').className = 'msg err'; return; }
+  const now = new Date().toISOString();
+  const docs = rows.map(({e}) => ({id: uid(), type: e.type, date: e.date, time: e.time || '', odo: e.odo || null, qty: e.qty, total: e.total,
+    unit: e.unit ?? +(e.total / e.qty).toFixed(3), grade: e.type === 'petrol' ? e.grade : '', station: e.station, full: e.type === 'petrol',
+    note: '', missed: false, created: now, updated: now}));
+  const prev = S.entries; S.entries = [...S.entries, ...docs];
+  if (!persist()) { S.entries = prev; return; }
+  if (estimateOdos()) persist();
+  closeSheet(); render(); batch = null;
+  toast(`Saved ${docs.length} ${docs.length === 1 ? 'entry' : 'entries'}`);
 });
 $('rCancel').addEventListener('click', () => { readAbort?.abort(); $('reading').hidden = true; });
 
@@ -750,6 +889,7 @@ function fillSettings() {
     ? `${S.trips.length} trips from ${new Date(sp.first).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'})} to ${new Date(sp.last).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'})}.` + (S.tripImport ? ` Last import ${new Date(S.tripImport).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})}.` : '')
     : 'No trips yet. Import the trip data export from the myAudi app.';
   $('tripMsg').textContent = '';
+  renderTariffList();
 }
 $('toggleKey').addEventListener('click', () => { const i = $('apiKey'); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; $('toggleKey').textContent = show ? 'Hide' : 'Show'; });
 $('saveKey').addEventListener('click', () => {
@@ -772,6 +912,21 @@ $('pSeg').addEventListener('click', e => {
 $('pPrev').addEventListener('click', () => { P.off--; render(); });
 $('pNext').addEventListener('click', () => { P.off = Math.min(0, P.off + 1); render(); });
 $('model').addEventListener('change', () => { S.model = $('model').value; persist(); toast('Model saved'); });
+function renderTariffList() {
+  $('tariffList').innerHTML = S.tariffs.length ? S.tariffs.map(t => `<div class="trow"><span><b>${esc(t.name)}</b><small>€${fmt(t.price, 3)} per kWh</small></span>
+    <button type="button" class="icon-btn" data-del="${esc(t.id)}" aria-label="Remove ${esc(t.name)}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>`).join('')
+    : '<p class="muted small">None saved yet.</p>';
+  $('tariffList').querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
+    const t = S.tariffs.find(x => x.id === b.dataset.del); S.tariffs = S.tariffs.filter(x => x.id !== b.dataset.del); persist(); renderTariffList();
+    if (t) toast('Removed ' + t.name);
+  }));
+}
+$('tariffAdd').addEventListener('click', () => {
+  const n = $('tName').value.trim(), p = num($('tPrice').value), m = $('tariffMsg');
+  if (!n) { m.textContent = 'Give the charger a name, e.g. Waybler Backfabrik.'; m.className = 'msg err'; return; }
+  if (!(p > 0 && p < 5)) { m.textContent = 'Enter the price per kWh in euros, e.g. 0,315.'; m.className = 'msg err'; return; }
+  if (saveTariff(n, p)) { $('tName').value = ''; $('tPrice').value = ''; m.textContent = 'Saved.'; m.className = 'msg ok'; renderTariffList(); }
+});
 $('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim() || 'My car'; persist(); render(); });
 
 $('tripImportBtn').addEventListener('click', () => $('tripPick').click());
@@ -814,7 +969,7 @@ async function deliver(name, text, mime) {
   return 'downloaded';
 }
 async function backup() {
-  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, entries: S.entries, trips: S.trips}, null, 1);
+  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, entries: S.entries, trips: S.trips, tariffs: S.tariffs}, null, 1);
   const r = await deliver('fuel-log-backup-' + stamp() + '.json', data, 'application/json');
   if (r === 'cancelled') return;
   S.lastBackup = new Date().toISOString(); persist(); render(); if (view === 'settings') fillSettings();
@@ -839,8 +994,10 @@ $('importPick').addEventListener('change', async ev => {
     S.entries = [...byId.values()]; if (j.car && !S.entries.length) S.car = j.car;
     let tr = null;
     if (Array.isArray(j.trips)) tr = mergeTrips(j.trips.filter(t => Array.isArray(t) && t.length >= 5 && typeof t[0] === 'string'));
-    estimateOdos(); persist(); render();
-    m.textContent = 'Restored ' + clean.length + ' entries (' + added + ' new)' + (tr ? ' and ' + j.trips.length + ' trips (' + tr.added + ' new)' : '') + '.'; m.className = 'msg ok';
+    let tn = 0;
+    if (Array.isArray(j.tariffs)) for (const t of j.tariffs) if (t && t.name && num(t.price) > 0 && !S.tariffs.some(x => x.name.toLowerCase() === String(t.name).toLowerCase())) { S.tariffs.push({id: String(t.id || uid()), name: String(t.name), price: num(t.price)}); tn++; }
+    estimateOdos(); persist(); render(); if (view === 'settings') fillSettings();
+    m.textContent = 'Restored ' + clean.length + ' entries (' + added + ' new)' + (tr ? ' and ' + j.trips.length + ' trips (' + tr.added + ' new)' : '') + (tn ? ', plus ' + tn + ' charging price' + (tn === 1 ? '' : 's') : '') + '.'; m.className = 'msg ok';
   } catch (e) { m.textContent = 'Could not read that file: ' + (e.message || e); m.className = 'msg err'; }
 });
 $('exportCsv').addEventListener('click', async () => {
