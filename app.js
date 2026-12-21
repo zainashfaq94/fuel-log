@@ -27,10 +27,36 @@ const km = v => { if (v == null || v === '') return null; const n = parseInt(Str
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 
 /* ---------------- storage ---------------- */
-let S = {entries: [], trips: [], tariffs: [], dismissed: {}, tripImport: null, car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
+let S = {entries: [], trips: [], tariffs: [], dismissed: {}, tripImport: null, car: '', carType: null, model: 'claude-sonnet-5-5', lastBackup: null};
 function load() {
   try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : [], trips: Array.isArray(j.trips) ? j.trips : [], tariffs: Array.isArray(j.tariffs) ? j.tariffs : []}; } catch {}
+  // Logs from before car types existed were all plug-in hybrid logs.
+  if (!S.carType && (S.entries.length || S.trips.length)) S.carType = 'phev';
 }
+/* ---------------- car type ----------------
+   petrol, diesel, phev (petrol plug-in hybrid), phev-diesel, ev. Decides which gauges,
+   costs and form options show, so a petrol car never sees empty charging boxes. */
+const CT = () => S.carType || 'phev';
+const hasFuel = () => CT() !== 'ev';
+const hasElec = () => /^phev|^ev$/.test(CT());
+const mixed = () => hasFuel() && hasElec();
+const fuelName = () => /diesel/.test(CT()) ? 'Diesel' : 'Petrol';
+const TYPES = [['petrol', 'Petrol'], ['diesel', 'Diesel'], ['phev', 'Plug-in hybrid'], ['ev', 'Electric']];
+// Two rows of chips: what the car runs on, and for a plug-in hybrid what its engine burns.
+function typePicker(boxType, engRow, boxEng, current, onChange) {
+  let v = current;
+  const draw = () => {
+    const base = /^phev/.test(v || '') ? 'phev' : v;
+    boxType.innerHTML = TYPES.map(([k, l]) => `<button type="button" class="chip${base === k ? ' on' : ''}" data-v="${k}">${l}</button>`).join('');
+    engRow.hidden = base !== 'phev';
+    boxEng.innerHTML = [['phev', 'Petrol'], ['phev-diesel', 'Diesel']].map(([k, l]) => `<button type="button" class="chip${v === k ? ' on' : ''}" data-v="${k}">${l}</button>`).join('');
+  };
+  boxType.onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; v = b.dataset.v !== 'phev' ? b.dataset.v : /^phev/.test(v || '') ? v : v === 'diesel' ? 'phev-diesel' : 'phev'; draw(); onChange(v); };
+  boxEng.onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; v = b.dataset.v; draw(); onChange(v); };
+  draw();
+  return () => v;
+}
+
 function persist() {
   try { localStorage.setItem(LS, JSON.stringify(S)); return true; }
   catch (e) { toast('Could not save on this phone: ' + (e.message || e)); return false; }
@@ -281,6 +307,7 @@ function odoAt(R, t) {
   return a.odo + (b.odo - a.odo) * f;
 }
 function periodRange() {
+  if (P.kind === 'tank' && !hasFuel()) P.kind = 'month';
   if (P.kind === 'tank') {
     const I = tankIntervals(); if (!I.length) return null;
     P.off = Math.max(-(I.length - 1), Math.min(0, P.off));
@@ -326,6 +353,23 @@ function periodStats(rg) {
   z.perKm = z.perKmP != null || z.perKmE != null ? (z.perKmP || 0) + (z.perKmE || 0) : null;
   z.cost = z.perKm != null ? z.perKm * 100 : null;
   return z;
+}
+
+function applyCarType() {
+  const f = hasFuel(), e = hasElec(), m = f && e, fn = fuelName();
+  $('gP').hidden = !f; $('gE').hidden = !e; $('cluster').classList.toggle('single', !m);
+  $('lblKmP').textContent = fn.toLowerCase() + ' / km'; $('lblSpP').textContent = fn;
+  $('cellKmP').hidden = $('cellKmE').hidden = !m; $('costStats').classList.toggle('one', !m);
+  $('lblKm').textContent = m ? 'overall / km' : 'per km';
+  $('split').hidden = $('legend').hidden = !m;
+  $('tankCard').classList.toggle('gone', !f); $('tankTitle').textContent = fn + ' per tank';
+  $('tankHint').textContent = e ? 'Each bar runs from one full tank to the next and includes km driven on electricity.' : 'Each bar runs from one full tank to the next.';
+  document.querySelector('#pSeg [data-p=tank]').hidden = !f;
+  $('pSeg').classList.toggle('two', !f);
+  $('segP').textContent = fn; $('seg').hidden = !m;
+  $('fGrade').placeholder = /diesel/.test(CT()) ? 'Diesel' : 'Super E10';
+  $('tariffCard').hidden = !e;
+  $('fab').setAttribute('aria-label', m ? 'Add fill-up or charge' : f ? 'Add fill-up' : 'Add charge');
 }
 
 /* ---------------- gauge ---------------- */
@@ -394,7 +438,8 @@ const ICON = {
 function render() {
   const c = lastCalc = calc(S.entries);
   $('carName').textContent = S.car || 'My car';
-  $('carSub').textContent = c.maxOdo ? fmt(c.maxOdo, 0) + ' km · ' + S.entries.length + ' entries' : 'Fuel and charging log';
+  $('carSub').textContent = c.maxOdo ? fmt(c.maxOdo, 0) + ' km · ' + S.entries.length + ' entries' : (mixed() ? 'Fuel and charging log' : hasFuel() ? 'Fuel log' : 'Charging log');
+  applyCarType();
 
   const rg = periodRange(), ps = periodStats(rg);
   document.querySelectorAll('#pSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === P.kind));
@@ -403,15 +448,17 @@ function render() {
   $('pNav').classList.toggle('static', P.kind === 'all');
 
   const scale = (v, steps) => steps.find(x => v == null || v * 1.25 <= x) ?? steps[steps.length - 1];
-  gauge($('gP'), {value: ps.petrol, max: scale(ps.petrol, [10, 15, 20, 30]), cls: 'p', label: 'Petrol', unit: 'l / 100 km', dec: 1});
+  gauge($('gP'), {value: ps.petrol, max: scale(ps.petrol, [10, 15, 20, 30]), cls: 'p', label: fuelName(), unit: 'l / 100 km', dec: 1});
   gauge($('gE'), {value: ps.elec, max: scale(ps.elec, [5, 10, 20, 30, 40]), cls: 'e', label: 'Electric', unit: 'kWh / 100 km', dec: 1});
 
   $('costBig').textContent = fmt(ps.cost, 2); $('costBig').classList.toggle('nil', ps.cost == null);
   const has = S.entries.length > 0;
   $('emptyCard').hidden = has; $('tankCard').hidden = !has; $('pairCards').hidden = !has; $('periodBar').hidden = !has;
-  $('gaugeHint').hidden = c.petrol != null && ps.km > 1;
-  $('gaugeHint').textContent = c.petrol == null ? 'Averages appear after two full tanks with the km logged.' : 'No km logged in this period yet.';
-  $('keyBanner').hidden = !!getKey();
+  const ready = hasFuel() ? c.petrol != null : c.elec != null;
+  $('gaugeHint').hidden = ready && ps.km > 1;
+  $('gaugeHint').textContent = !ready ? (hasFuel() ? 'Averages appear after two full tanks with the km logged.' : 'Averages appear once two charges have the km logged.') : 'No km logged in this period yet.';
+  let hideKey = false; try { hideKey = !!localStorage.getItem('fuellog.hideKeyBanner'); } catch {}
+  $('keyBanner').hidden = !!getKey() || hideKey;
   const perKm = v => v == null ? '–' : '€' + fmt(v, 3);
   $('costKmP').textContent = perKm(ps.perKmP); $('costKmE').textContent = perKm(ps.perKmE); $('costKm').textContent = perKm(ps.perKm);
   $('distKm').textContent = ps.km > 1 ? fmt(ps.km, 0) : '–';
@@ -526,9 +573,9 @@ function closeSheet() {
   if (openSheet) $(openSheet).hidden = true;
   openSheet = null; $('scrim').hidden = true; document.body.style.overflow = '';
 }
-$('scrim').addEventListener('click', closeSheet);
+$('scrim').addEventListener('click', () => { if (openSheet !== 'setupSheet') closeSheet(); });
 $('formClose').addEventListener('click', closeSheet);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && openSheet) closeSheet(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && openSheet && openSheet !== 'setupSheet') closeSheet(); });
 $('fab').addEventListener('click', () => showSheet('addSheet'));
 $('chManual').addEventListener('click', () => openForm(null));
 $('chScan').addEventListener('click', () => {
@@ -565,7 +612,7 @@ function openForm(e, note, lowConf, fromTariff) {
   const n = $('aiNote'); n.hidden = !note; n.textContent = note || ''; n.classList.toggle('low', !!lowConf);
   $('delBtn').hidden = !editing; $('delBtn').textContent = 'Delete entry'; delete $('delBtn').dataset.sure;
   autoPrice = !!(fromTariff && e?.unit);
-  setType(e?.type || 'petrol');
+  setType(e?.type || (hasFuel() ? 'petrol' : 'charge'));
   showSheet('formSheet');
 }
 function formMsg(t, cls = 'err') { const m = $('formMsg'); m.textContent = t; m.className = 'msg ' + cls; }
@@ -705,7 +752,7 @@ function saveTariff(name, price) {
 }
 
 /* ---------------- Claude ---------------- */
-const receiptPrompt = () => `You read photos and screenshots of a car owner's fuel and charging records from Germany. The images can include: a petrol station receipt (Tankquittung / Kassenbon), a charging receipt or charging-app screenshot (EnBW, Waybler, Plugsurfing, a city or workplace charger, etc.), and/or a photo of the car's dashboard showing the total odometer (Kilometerstand).
+const receiptPrompt = () => `You read photos and screenshots of a car owner's fuel and charging records, usually from Germany. The car is ${({petrol: 'a petrol car', diesel: 'a diesel car', phev: 'a plug-in hybrid with a petrol engine', 'phev-diesel': 'a plug-in hybrid with a diesel engine', ev: 'a fully electric car'})[CT()]}. The images can include: a petrol station receipt (Tankquittung / Kassenbon), a charging receipt or charging-app screenshot (EnBW, Waybler, Plugsurfing, a city or workplace charger, etc.), and/or a photo of the car's dashboard showing the total odometer (Kilometerstand).
 Rules:
 - Return one item per fill-up or charging session. A charging app's history or session list can show several: return one item per listed session, or per listed day if the list is by day (use the day's total kWh and mention the session count in notes). Leave out month or period totals, chart values and rows with 0 kWh.
 - A receipt plus a dashboard photo is one item: put the odometer on that item.
@@ -894,6 +941,7 @@ function fillSettings() {
   $('apiKey').value = k; $('apiKey').type = 'password'; $('toggleKey').textContent = 'Show';
   $('model').value = S.model || 'claude-sonnet-5-5';
   $('carInput').value = S.car || '';
+  typePicker($('cType'), $('cEngF'), $('cEng'), CT(), v => { S.carType = v; persist(); render(); toast('Car type saved'); });
   $('keyMsg').textContent = k ? 'Key saved on this phone.' : ''; $('keyMsg').className = 'msg' + (k ? ' ok' : '');
   $('backupInfo').textContent = S.lastBackup
     ? 'Last backup: ' + new Date(S.lastBackup).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'}) + '. Your log lives only on this phone.'
@@ -942,7 +990,25 @@ $('tariffAdd').addEventListener('click', () => {
   if (!(p > 0 && p < 5)) { m.textContent = 'Enter the price per kWh in euros, e.g. 0,315.'; m.className = 'msg err'; return; }
   if (saveTariff(n, p)) { $('tName').value = ''; $('tPrice').value = ''; m.textContent = 'Saved.'; m.className = 'msg ok'; renderTariffList(); }
 });
-$('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim() || 'My car'; persist(); render(); });
+$('carInput').addEventListener('change', () => { S.car = $('carInput').value.trim(); persist(); render(); });
+$('keyX').addEventListener('click', () => { try { localStorage.setItem('fuellog.hideKeyBanner', '1'); } catch {} $('keyBanner').hidden = true; });
+
+/* ---- first run: name and type of car ---- */
+function openSetup() {
+  $('sName').value = S.car || '';
+  $('setupMsg').textContent = '';
+  setupType = typePicker($('sType'), $('sEngF'), $('sEng'), S.carType, () => { $('setupMsg').textContent = ''; });
+  showSheet('setupSheet');
+}
+let setupType = () => null;
+$('setupGo').addEventListener('click', () => {
+  const t = setupType();
+  if (!t) { $('setupMsg').textContent = 'Pick what the car runs on.'; $('setupMsg').className = 'msg err'; return; }
+  S.car = $('sName').value.trim(); S.carType = t; persist();
+  if (!hasFuel() && P.kind === 'tank') { P.kind = 'month'; savePeriod(); }
+  closeSheet(); render();
+  toast('All set. Tap the red camera to add your first entry.');
+});
 
 $('tripImportBtn').addEventListener('click', () => $('tripPick').click());
 $('tripPick').addEventListener('change', async ev => {
@@ -984,7 +1050,7 @@ async function deliver(name, text, mime) {
   return 'downloaded';
 }
 async function backup() {
-  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, entries: S.entries, trips: S.trips, tariffs: S.tariffs}, null, 1);
+  const data = JSON.stringify({app: 'fuel-log', version: 1, exported: new Date().toISOString(), car: S.car, carType: S.carType, entries: S.entries, trips: S.trips, tariffs: S.tariffs}, null, 1);
   const r = await deliver('fuel-log-backup-' + stamp() + '.json', data, 'application/json');
   if (r === 'cancelled') return;
   S.lastBackup = new Date().toISOString(); persist(); render(); if (view === 'settings') fillSettings();
@@ -1007,6 +1073,8 @@ $('importPick').addEventListener('change', async ev => {
     const byId = new Map(S.entries.map(e => [e.id, e])); let added = 0;
     for (const e of clean) { if (!byId.has(e.id)) added++; byId.set(e.id, e); }
     S.entries = [...byId.values()]; if (j.car && !S.entries.length) S.car = j.car;
+    if (['petrol', 'diesel', 'phev', 'phev-diesel', 'ev'].includes(j.carType)) S.carType = j.carType;
+    else if (!S.carType) S.carType = 'phev';
     let tr = null;
     if (Array.isArray(j.trips)) tr = mergeTrips(j.trips.filter(t => Array.isArray(t) && t.length >= 5 && typeof t[0] === 'string'));
     let tn = 0;
@@ -1051,7 +1119,7 @@ $('installX').addEventListener('click', () => { try { localStorage.setItem('fuel
 /* ---------------- updates ----------------
    The installed app can keep running an old copy for a long time. On opening (and whenever it
    comes back to the screen) it asks the server which version is live, and offers to switch. */
-const VERSION = 11;
+const VERSION = 12;
 async function liveVersion() {
   const r = await fetch('sw.js?check=' + Date.now(), {cache: 'no-store'});
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1089,6 +1157,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 /* ---------------- start ---------------- */
 load(); if (estimateOdos()) persist(); render(); showInstall();
+if (!S.carType) openSetup();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).catch(() => {}));
 }

@@ -13,13 +13,13 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="barlow-semi-condensed-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="app.css?v=11">
+<link rel="stylesheet" href="app.css?v=12">
 </head>
 <body>
 
 <header class="top">
   <div class="top-l">
-    <div class="car" id="carName">A6 Avant</div>
+    <div class="car" id="carName">My car</div>
     <div class="sub" id="carSub">Fuel and charging log</div>
   </div>
   <button class="icon-btn" id="openSettings" aria-label="Settings">
@@ -45,8 +45,9 @@
 
     <div class="banner" id="keyBanner" hidden>
       <span class="b-ic red"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 3 3m-6-0 2 2"/></svg></span>
-      <span class="b-t"><b>Add your Claude API key</b><small>Needed to scan receipts</small></span>
-      <button class="btn sm" data-go="settings" type="button">Add</button>
+      <span class="b-t"><b>Scan receipts (optional)</b><small>Needs your own Claude API key. Typing entries works without one.</small></span>
+      <button class="btn sm" data-go="settings" type="button">Set up</button>
+      <button class="b-x" id="keyX" type="button" aria-label="Hide"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg></button>
     </div>
 
     <div class="nag" id="backupNag" hidden>
@@ -67,7 +68,7 @@
       </div>
     </div>
 
-    <div class="cluster">
+    <div class="cluster" id="cluster">
       <div class="gauge" id="gP"></div>
       <div class="gauge" id="gE"></div>
     </div>
@@ -76,18 +77,18 @@
     <div class="card cost">
       <div class="lbl">Running cost</div>
       <div class="cost-big"><span id="costBig">–</span><small>€ / 100 km</small></div>
-      <div class="cost-stats">
-        <div><b id="costKmP">–</b><span><i class="dot p"></i>petrol / km</span></div>
-        <div><b id="costKmE">–</b><span><i class="dot e"></i>electric / km</span></div>
-        <div><b id="costKm">–</b><span>overall / km</span></div>
+      <div class="cost-stats" id="costStats">
+        <div id="cellKmP"><b id="costKmP">–</b><span><i class="dot p"></i><span id="lblKmP">petrol / km</span></span></div>
+        <div id="cellKmE"><b id="costKmE">–</b><span><i class="dot e"></i>electric / km</span></div>
+        <div><b id="costKm">–</b><span id="lblKm">overall / km</span></div>
       </div>
       <div class="cost-stats two">
         <div><b id="distKm">–</b><span>km in period</span></div>
         <div><b id="spTot">€0</b><span>cost in period</span></div>
       </div>
       <div class="split" id="split"><i class="p"></i><i class="e"></i></div>
-      <div class="legend">
-        <span><i class="dot p"></i>Petrol <b id="spP">€0</b></span>
+      <div class="legend" id="legend">
+        <span><i class="dot p"></i><span id="lblSpP">Petrol</span> <b id="spP">€0</b></span>
         <span><i class="dot e"></i>Charging <b id="spE">€0</b></span>
       </div>
     </div>
@@ -98,7 +99,7 @@
     </div>
 
     <div class="card" id="tankCard">
-      <div class="card-h"><h3>Petrol per tank</h3><span class="muted" id="tankAvg"></span></div>
+      <div class="card-h"><h3 id="tankTitle">Petrol per tank</h3><span class="muted" id="tankAvg"></span></div>
       <svg class="chart" id="tankChart" role="img" aria-label="Litres per 100 km for each full tank"></svg>
       <p class="hint" id="tankHint">Each bar runs from one full tank to the next and includes km driven on electricity.</p>
     </div>
@@ -154,11 +155,21 @@
           <option value="claude-haiku-5-5">Haiku 5.5: cheapest, fine for clean receipts</option>
         </select>
       </label>
-      <p class="muted small">Create a key at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>, add a little credit and set a low monthly spend limit.</p>
+      <details class="guide">
+        <summary>How to get a key (about 5 minutes)</summary>
+        <ol>
+          <li>Go to <a href="https://platform.claude.com" target="_blank" rel="noopener">platform.claude.com</a> and create an account.</li>
+          <li>Under Billing, add a little prepaid credit. €5 lasts a long time: a receipt costs under 1 cent.</li>
+          <li>Set a low monthly spend limit, so a mistake can never cost much.</li>
+          <li>Under API keys, create a key and copy it.</li>
+          <li>Paste it above, tap Save key, then Test key.</li>
+        </ol>
+        <p>The key is yours alone: don't share it, as everything scanned with it is billed to you. Scanning is optional; you can always type entries by hand.</p>
+      </details>
     </div>
 
     <div class="card set">
-      <h3>Trip log (myAudi)</h3>
+      <h3>Trip log (myAudi, Audi only)</h3>
       <p class="muted" id="tripInfo">No trips yet.</p>
       <div class="row wrap">
         <button class="btn" id="tripImportBtn" type="button">Import trips</button>
@@ -168,12 +179,12 @@
       <p class="muted small">Export your trip data in the myAudi app and pick the zip file here (no need to unzip). Importing overlapping exports is safe: journeys already in the app are skipped. Import every month or so, as the export only reaches back a few months.</p>
     </div>
 
-    <div class="card set">
+    <div class="card set" id="tariffCard">
       <h3>Charging prices</h3>
-      <p class="muted">For chargers whose app shows kWh but no price, like Waybler's history. Scans from these chargers get the cost filled in.</p>
+      <p class="muted">For chargers whose app shows kWh but no price, such as some workplace chargers. Scans from these chargers get the cost filled in.</p>
       <div id="tariffList"></div>
       <div class="tadd">
-        <label class="field"><span>Charger</span><input id="tName" autocomplete="off" placeholder="Waybler Backfabrik"></label>
+        <label class="field"><span>Charger</span><input id="tName" autocomplete="off" placeholder="e.g. Work charger"></label>
         <label class="field"><span>€ per kWh</span><input id="tPrice" inputmode="decimal" autocomplete="off" placeholder="0,315"></label>
       </div>
       <button class="ghost" id="tariffAdd" type="button">Add price</button>
@@ -182,7 +193,9 @@
 
     <div class="card set">
       <h3>Car</h3>
-      <label class="field"><span>Name shown at the top</span><input id="carInput" autocomplete="off"></label>
+      <label class="field"><span>Name shown at the top</span><input id="carInput" autocomplete="off" placeholder="My car"></label>
+      <div class="field"><span>Runs on</span><div class="chips" id="cType"></div></div>
+      <div class="field" id="cEngF" hidden><span>Its engine runs on</span><div class="chips" id="cEng"></div></div>
     </div>
 
     <div class="card set">
@@ -254,7 +267,7 @@
   <div class="ai-note" id="aiNote" hidden></div>
   <form id="form" novalidate>
     <div class="seg" id="seg">
-      <button type="button" data-type="petrol" class="on">Petrol</button>
+      <button type="button" data-type="petrol" class="on" id="segP">Petrol</button>
       <button type="button" data-type="charge">Charging</button>
     </div>
     <div class="fgrid">
@@ -296,6 +309,19 @@
   </form>
 </div>
 
+<!-- First run -->
+<div class="sheet tall" id="setupSheet" role="dialog" aria-modal="true" aria-labelledby="setupTitle" hidden>
+  <div class="grab"></div>
+  <div class="sheet-h"><h3 id="setupTitle">Welcome to Fuel Log</h3></div>
+  <p class="muted">Two quick questions so the app shows what fits your car. You can change both later in Settings.</p>
+  <label class="field"><span>Car name</span><input id="sName" autocomplete="off" placeholder="e.g. Golf, Model 3"></label>
+  <div class="field"><span>What does it run on?</span><div class="chips" id="sType"></div></div>
+  <div class="field" id="sEngF" hidden><span>Its engine runs on</span><div class="chips" id="sEng"></div></div>
+  <p class="muted small">Your log stays on this phone and nobody else can see it. Scanning receipts is optional and needs your own Claude API key (Settings explains how). Have a backup? Restore it in Settings after this.</p>
+  <p class="msg" id="setupMsg"></p>
+  <button class="btn block" id="setupGo" type="button">Start</button>
+</div>
+
 <!-- Several entries from one screenshot -->
 <div class="sheet tall" id="batchSheet" role="dialog" aria-modal="true" aria-labelledby="batchTitle" hidden>
   <div class="grab"></div>
@@ -332,6 +358,6 @@
 <input type="file" id="importPick" accept=".json,application/json" hidden>
 <input type="file" id="tripPick" accept=".zip,.csv,application/zip,text/csv,text/comma-separated-values" multiple hidden>
 
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>
