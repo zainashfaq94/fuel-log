@@ -27,7 +27,7 @@ const km = v => { if (v == null || v === '') return null; const n = parseInt(Str
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 
 /* ---------------- storage ---------------- */
-let S = {entries: [], trips: [], tariffs: [], tripImport: null, car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
+let S = {entries: [], trips: [], tariffs: [], dismissed: {}, tripImport: null, car: 'A6 Avant', model: 'claude-sonnet-5-5', lastBackup: null};
 function load() {
   try { const j = JSON.parse(localStorage.getItem(LS) || 'null'); if (j && typeof j === 'object') S = {...S, ...j, entries: Array.isArray(j.entries) ? j.entries : [], trips: Array.isArray(j.trips) ? j.trips : [], tariffs: Array.isArray(j.tariffs) ? j.tariffs : []}; } catch {}
 }
@@ -96,7 +96,7 @@ function tripStats() {
       const refilled = petrol.filter(x => x.t > A.t && x.t <= p.t).reduce((s, x) => s + (x.e.qty || 0), 0);
       const car = tripSum(A.t, p.t, T_L);
       if (car - refilled > Math.max(8, refilled * .25))
-        alerts.push({lvl: 'warn', text: `Probably a missing fill-up between ${dShort(A.e.date)} and ${dShort(p.e.date)}: the car burned about ${fmt(car, 0)} l, you logged ${fmt(refilled, 0)} l.`});
+        alerts.push({lvl: 'warn', key: `fill:${A.e.date}>${p.e.date}:${Math.round(car)}:${Math.round(refilled)}`, text: `Probably a missing fill-up between ${dShort(A.e.date)} and ${dShort(p.e.date)}: the car burned about ${fmt(car, 0)} l, you logged ${fmt(refilled, 0)} l.`});
       else if (car > 2) { calR += refilled; calC += car; }
     }
     A = p;
@@ -106,7 +106,7 @@ function tripStats() {
   for (let i = 1; i < real.length; i++) {
     const a = real[i - 1], b = real[i], diff = (b.e.odo - a.e.odo) - tripSum(a.t, b.t);
     if (diff > Math.max(25, (b.e.odo - a.e.odo) * .05))
-      alerts.push({lvl: 'info', text: `The trip log is missing about ${fmt(diff, 0)} km between ${dShort(a.e.date)} and ${dShort(b.e.date)}. Estimated km in that stretch are scaled to fit your readings.`});
+      alerts.push({lvl: 'info', key: `gap:${a.e.date}>${b.e.date}:${Math.round(diff / 10)}`, text: `The trip log is missing about ${fmt(diff, 0)} km between ${dShort(a.e.date)} and ${dShort(b.e.date)}. Estimated km in that stretch are scaled to fit your readings.`});
   }
   // Charging: per fully covered month, battery energy used vs energy charged.
   const months = [];
@@ -119,7 +119,7 @@ function tripStats() {
     const charged = S.entries.filter(e => e.type === 'charge' && String(e.date).startsWith(key)).reduce((s, e) => s + (e.qty || 0), 0);
     months.push({key, used, charged});
     if (used - charged > 20)
-      alerts.push({lvl: 'info', text: `${MONTHS[m]} ${y}: the battery supplied about ${fmt(used, 0)} kWh but you logged ${fmt(charged, 0)} kWh of charging. A charge may be missing, or the engine charged the battery.`});
+      alerts.push({lvl: 'info', key: `bat:${key}:${Math.round(used)}:${Math.round(charged)}`, text: `${MONTHS[m]} ${y}: the battery supplied about ${fmt(used, 0)} kWh but you logged ${fmt(charged, 0)} kWh of charging. A charge may be missing, or the engine charged the battery.`});
   }
   return {span, n: S.trips.length, km, l, kwh, evShare: km ? evKm / km : 0, evKm,
     carL: km ? l / km * 100 : null, carK: km ? kwh / km * 100 : null,
@@ -457,8 +457,23 @@ function renderTrips() {
   $('tripCalib').textContent = st.calib
     ? `Your receipts show ${fmt(Math.abs(st.calib - 1) * 100, 0)}% ${st.calib >= 1 ? 'more' : 'less'} petrol than the car's trip computer reports. That's normal; the receipts are the true figure.`
     : 'Electric-only share counts trips that used no petrol at all.';
+  // Notes can be hidden with "Got it". A hidden note comes back by itself if its numbers change.
+  const hidden = S.dismissed || {};
   const box = $('tripAlerts'); box.textContent = '';
-  for (const a of st.alerts) { const d = document.createElement('div'); d.className = 'alert ' + a.lvl; d.textContent = a.text; box.append(d); }
+  const shown = st.alerts.filter(a => !hidden[a.key]), nHidden = st.alerts.length - shown.length;
+  for (const a of shown) {
+    const d = document.createElement('div'); d.className = 'alert ' + a.lvl;
+    const t = document.createElement('span'); t.textContent = a.text;
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Got it';
+    b.addEventListener('click', () => { S.dismissed = {...(S.dismissed || {}), [a.key]: new Date().toISOString().slice(0, 10)}; persist(); renderTrips(); });
+    d.append(t, b); box.append(d);
+  }
+  if (nHidden) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'linkbtn showhidden';
+    b.textContent = `${nHidden} hidden note${nHidden === 1 ? '' : 's'} · Show`;
+    b.addEventListener('click', () => { const h = {...(S.dismissed || {})}; for (const a of st.alerts) delete h[a.key]; S.dismissed = h; persist(); renderTrips(); });
+    box.append(b);
+  }
 }
 function rowInner(e, isLast) {
   const ch = e.type === 'charge', u = ch ? 'kWh' : 'l';
